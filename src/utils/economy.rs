@@ -40,9 +40,12 @@ pub const BEG_MIN_REWARD: i64 = 1_000;
 pub const BEG_MAX_REWARD: i64 = 5_000;
 
 pub const ROB_COOLDOWN_MS: i64 = 2 * 3_600_000;
+pub const ROB_MIN_ROBBER_BALANCE: i64 = 15_000;
 pub const ROB_MIN_TARGET_CASH: i64 = 10_000;
 pub const ROB_MAX_STEAL: i64 = 250_000;
-pub const ROB_FAIL_FINE: i64 = 15_000;
+pub const ROB_FAIL_BASE_FINE: i64 = 15_000;
+pub const ROB_FAIL_BALANCE_PCT: f64 = 8.0;
+pub const ROB_FAIL_TAX_PCT: f64 = 2.5;
 
 pub const CHAT_COOLDOWN_SECS: u64 = 60;
 pub const CHAT_MIN_REWARD: i64 = 500;
@@ -322,6 +325,19 @@ pub fn roll_rob(victim_cash: i64) -> Option<i64> {
     } else {
         None
     }
+}
+
+/// Calculate failed `/rob` penalty from robber's total balance (`cash + bank`):
+/// - Total fine = `Rp 15.000 + 8% * robber_total_balance` (capped at `robber_total_balance`)
+/// - `2.5%` of total fine goes to Kas Bank Negara; remainder (`97.5%`) compensates victim.
+/// Returns `(total_fine, balance_pct_part, state_tax_share, victim_share)`.
+pub fn calculate_rob_fine(robber_total_balance: i64) -> (i64, i64, i64, i64) {
+    let total = robber_total_balance.max(0);
+    let pct_part = ((total as f64) * (ROB_FAIL_BALANCE_PCT / 100.0)).round() as i64;
+    let total_fine = ROB_FAIL_BASE_FINE.saturating_add(pct_part).min(total);
+    let state_tax = ((total_fine as f64) * (ROB_FAIL_TAX_PCT / 100.0)).round() as i64;
+    let victim_share = total_fine.saturating_sub(state_tax);
+    (total_fine, pct_part, state_tax, victim_share)
 }
 
 /// Roll passive chat reward (`Rp 500 – Rp 1.500`).

@@ -17,13 +17,15 @@ use serenity::all::{
 use crate::commands::{get_guild_meta, get_str, get_user};
 use crate::state::get_state;
 use crate::utils::economy::{
-    accrue_bank_interest, bank_streak_days, calculate_deposit_tax, daily_interest_rate_pct,
-    format_cooldown, format_rupiah, hourly_interest_rate_decimal, parse_rupiah, roll_beg, roll_rob,
-    roll_work, BASE_DAILY_INTEREST_PCT, BASE_DEPOSIT_TAX_PCT, BEG_COOLDOWN_MS, DAILY_BASE_REWARD,
-    DAILY_COOLDOWN_MS, DAILY_DAY7_BONUS, DAILY_STREAK_GRACE_MS, DAILY_STREAK_MAX_DAYS,
-    DAILY_STREAK_STEP, MAX_DAILY_INTEREST_PCT, MAX_DEPOSIT_TAX_PCT, MIN_DEPOSIT, PAY_TAX_PCT,
-    ROB_COOLDOWN_MS, ROB_FAIL_FINE, ROB_MIN_TARGET_CASH, STREAK_INTEREST_STEP_PCT,
-    TAX_STEP_PER_MILLION_PCT, WEEKLY_COOLDOWN_MS, WEEKLY_REWARD, WORK_COOLDOWN_MS,
+    accrue_bank_interest, bank_streak_days, calculate_deposit_tax, calculate_rob_fine,
+    daily_interest_rate_pct, format_cooldown, format_rupiah, hourly_interest_rate_decimal,
+    parse_rupiah, roll_beg, roll_rob, roll_work, BASE_DAILY_INTEREST_PCT, BASE_DEPOSIT_TAX_PCT,
+    BEG_COOLDOWN_MS, DAILY_BASE_REWARD, DAILY_COOLDOWN_MS, DAILY_DAY7_BONUS,
+    DAILY_STREAK_GRACE_MS, DAILY_STREAK_MAX_DAYS, DAILY_STREAK_STEP, MAX_DAILY_INTEREST_PCT,
+    MAX_DEPOSIT_TAX_PCT, MIN_DEPOSIT, PAY_TAX_PCT, ROB_COOLDOWN_MS, ROB_FAIL_BALANCE_PCT,
+    ROB_FAIL_BASE_FINE, ROB_FAIL_TAX_PCT, ROB_MIN_ROBBER_BALANCE, ROB_MIN_TARGET_CASH,
+    STREAK_INTEREST_STEP_PCT, TAX_STEP_PER_MILLION_PCT, WEEKLY_COOLDOWN_MS, WEEKLY_REWARD,
+    WORK_COOLDOWN_MS,
 };
 use crate::utils::embed_utils::{fixed_embed, random_color, reply_cmd_embed};
 
@@ -103,7 +105,7 @@ pub fn register_pay() -> CreateCommand {
 
 pub fn register_rob() -> CreateCommand {
     CreateCommand::new("rob")
-        .description("🦹 Rampok uang di Dompet member lain (saldo Bank aman)")
+        .description("🦹 Rampok Dompet member lain (min saldo 15k; gagal denda 15k + 8% saldo)")
         .add_option(
             CreateCommandOption::new(CommandOptionType::User, "user", "Target rampok")
                 .required(true),
@@ -1022,11 +1024,12 @@ pub async fn exec_rob(
     let now_ms = Utc::now().timestamp_millis();
 
     let cfg = state.db.get_guild_config(&guild_key).await?;
-    let robber_acc = cfg
+    let mut robber_acc = cfg
         .economy_accounts
         .get(&robber_uid)
         .cloned()
         .unwrap_or_default();
+    let _ = accrue_bank_interest(&mut robber_acc, now_ms);
     let target_acc = cfg
         .economy_accounts
         .get(&target_uid)
@@ -1045,6 +1048,19 @@ pub async fn exec_rob(
         ));
     }
 
+    let robber_total_preview = robber_acc.cash.saturating_add(robber_acc.bank);
+    if robber_total_preview < ROB_MIN_ROBBER_BALANCE {
+        return Ok(fixed_embed(
+            0xED4245,
+            format!(
+                "❌ Minimal total saldo (Dompet + Bank) untuk merampok adalah **{}**!\n\
+                 Saldo total kamu saat ini: **{}**.",
+                format_rupiah(ROB_MIN_ROBBER_BALANCE),
+                format_rupiah(robber_total_preview)
+            ),
+        ));
+    }
+
     if target_acc.cash < ROB_MIN_TARGET_CASH {
         return Ok(fixed_embed(
             0xE67E22,
@@ -1058,8 +1074,10 @@ pub async fn exec_rob(
 
     let outcome = roll_rob(target_acc.cash);
     let mut robber_cash_after = 0_i64;
+    let mut robber_bank_after = 0_i64;
     let mut actual_stolen_out = 0_i64;
     let mut actual_fine = 0_i64;
+    let mut pct_fine_part = 0_i64;
     let mut victim_comp = 0_i64;
     let mut state_fine = 0_i64;
 
@@ -1079,19 +1097,37 @@ pub async fn exec_rob(
                     r_acc.cash = r_acc.cash.saturating_add(actual_stolen);
                     r_acc.last_rob = now_ms;
                     robber_cash_after = r_acc.cash;
+                    robber_bank_after = r_acc.bank;
                 }
                 None => {
-                    let fine = {
+                    let (fine, pct_part, state_share, victim_share) = {
                         let r_acc = c.economy_accounts.entry(robber_uid.clone()).or_default();
-                        let f = ROB_FAIL_FINE.min(r_acc.cash.max(0));
-                        r_acc.cash = r_acc.cash.saturating_sub(f);
+                        let _ = accrue_bank_interest(r_acc, now_ms);
+                        let total_bal = r_acc.cash.saturating_add(r_acc.bank);
+                        let (f, pct_p, st_s, vic_s) = calculate_rob_fine(total_bal);
+
+                        // Deduct fine from Dompet (cash) first, then Bank if cash is insufficient
+                        let from_cash = f.min(r_acc.cash.max(0));
+                        r_acc.cash = r_acc.cash.saturating_sub(from_cash);
+                        let rem = f.saturating_sub(from_cash);
+                        if rem > 0 {
+                            r_acc.bank = r_acc.bank.saturating_sub(rem);
+                            if r_acc.bank <= 0 {
+                                r_acc.bank = 0;
+                                r_acc.bank_streak_since = None;
+                                r_acc.last_interest_at = None;
+                            }
+                        }
+
                         r_acc.last_rob = now_ms;
                         robber_cash_after = r_acc.cash;
-                        f
+                        robber_bank_after = r_acc.bank;
+                        (f, pct_p, st_s, vic_s)
                     };
                     actual_fine = fine;
-                    victim_comp = fine / 2;
-                    state_fine = fine - victim_comp;
+                    pct_fine_part = pct_part;
+                    state_fine = state_share;
+                    victim_comp = victim_share;
 
                     if victim_comp > 0 {
                         let t_acc = c.economy_accounts.entry(target_uid.clone()).or_default();
@@ -1128,20 +1164,29 @@ pub async fn exec_rob(
             .color(0xED4245)
             .title("🚨 Tertangkap Basah!")
             .description(format!(
-                "Aksi rampokmu terhadap <@{}> gagal total!\n\
-                 • Denda total: **-{}**\n\
-                 • Ganti rugi ke korban: **{}**\n\
-                 • Masuk Kas Bank Negara: **{}**",
+                "Aksi rampokmu terhadap <@{}> gagal total!\n\n\
+                 • Denda total (**{} + {ROB_FAIL_BALANCE_PCT:.0}%** saldo `+{}`): **-{}**\n\
+                 • Masuk Kas Bank Negara (**{ROB_FAIL_TAX_PCT:.1}%** dari denda): **{}**\n\
+                 • Ganti rugi ke korban (**97.5%** dari denda): **{}**",
                 target.id,
+                format_rupiah(ROB_FAIL_BASE_FINE),
+                format_rupiah(pct_fine_part),
                 format_rupiah(actual_fine),
-                format_rupiah(victim_comp),
-                format_rupiah(state_fine)
+                format_rupiah(state_fine),
+                format_rupiah(victim_comp)
             ))
-            .fields([(
-                "💵 Sisa Dompet Kamu",
-                format!("**{}**", format_rupiah(robber_cash_after)),
-                true,
-            )])
+            .fields([
+                (
+                    "💵 Sisa Dompet",
+                    format!("**{}**", format_rupiah(robber_cash_after)),
+                    true,
+                ),
+                (
+                    "🏦 Sisa Bank",
+                    format!("**{}**", format_rupiah(robber_bank_after)),
+                    true,
+                ),
+            ])
             .footer(CreateEmbedFooter::new("Cooldown rampok: 2 jam"))
             .timestamp(Timestamp::now()),
     };
@@ -1262,8 +1307,10 @@ pub async fn exec_pajak(ctx: &Context, guild_id: GuildId) -> anyhow::Result<Crea
          • Tiap kelipatan `Rp 1.000.000`: **+{TAX_STEP_PER_MILLION_PCT:.2}%**\n\
          • Batas maksimal pajak: **{MAX_DEPOSIT_TAX_PCT:.2}%** *(mulai Rp 100.000.000)*\n\
          • Contoh: `500rb` = **5.00%** • `1jt` = **5.05%** • `10jt` = **5.50%** • `50jt` = **7.50%** • `100jt+` = **10.00%**\n\
-         • Pajak transfer (`/pay`): **{PAY_TAX_PCT:.0}%** • Penarikan (`/withdraw`): **0%**",
-        format_rupiah(MIN_DEPOSIT)
+         • Pajak transfer (`/pay`): **{PAY_TAX_PCT:.0}%** • Penarikan (`/withdraw`): **0%**\n\
+         • Denda gagal `/rob`: **{} + {ROB_FAIL_BALANCE_PCT:.0}%** total saldo (**{ROB_FAIL_TAX_PCT:.1}%** → Bank Negara)",
+        format_rupiah(MIN_DEPOSIT),
+        format_rupiah(ROB_FAIL_BASE_FINE)
     );
 
     let interest_schema = format!(
