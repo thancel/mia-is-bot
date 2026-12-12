@@ -1,8 +1,9 @@
 use serenity::all::{
     ButtonStyle, ChannelId, ChannelType, CommandInteraction, CommandOptionType, Context,
-    CreateActionRow, CreateButton, CreateChannel, CreateCommand, CreateCommandOption, CreateEmbed,
-    CreateEmbedFooter, CreateMessage, EditChannel, EditInteractionResponse, GetMessages, GuildId,
-    PermissionOverwrite, PermissionOverwriteType, Permissions, ReactionType, Timestamp,
+    CreateActionRow, CreateAttachment, CreateButton, CreateChannel, CreateCommand,
+    CreateCommandOption, CreateEmbed, CreateEmbedFooter, CreateMessage, EditChannel,
+    EditInteractionResponse, GetMessages, GuildId, PermissionOverwrite, PermissionOverwriteType,
+    Permissions, ReactionType, Timestamp, UserId,
 };
 
 use crate::commands::{get_channel, get_subcommand};
@@ -11,8 +12,8 @@ use crate::utils::embed_utils::{edit_cmd_embed, fixed_embed, reply_cmd_embed, se
 
 pub const TEMP_VOICE_TRIGGER_NAME: &str = "➕ Create Voice";
 pub const TEMP_VOICE_PANEL_NAME: &str = "🎙️・interface";
-const VOICE_PANEL_IMAGE: &str =
-    "https://raw.githubusercontent.com/thancel/thansset/main/voicepanel.png";
+const VOICE_PANEL_FILENAME: &str = "voicepanel.png";
+const VOICE_PANEL_BYTES: &[u8] = include_bytes!("../../../assets/images/voicepanel.png");
 
 pub fn build_control_panel() -> Vec<CreateActionRow> {
     let row1 = CreateActionRow::Buttons(vec![
@@ -57,31 +58,54 @@ pub fn build_control_panel() -> Vec<CreateActionRow> {
 pub fn build_panel_embed() -> CreateEmbed {
     CreateEmbed::new()
         .color(0x5865F2)
-        .title("Voice Interface")
+        .title("🎙️ Voice Interface")
         .description(
-            "This **interface** can be used to manage temporary voice channels.\nAll controls are accessible via the buttons below.",
+            "This **interface** lets you manage your temporary voice channel.\n\
+            Check the image guide below to see what each button does.",
         )
-        .image(VOICE_PANEL_IMAGE)
+        .image(format!("attachment://{VOICE_PANEL_FILENAME}"))
         .footer(CreateEmbedFooter::new(
-            "Press the buttons below to use the interface",
+            "Press the buttons below while inside your voice room",
         ))
 }
 
-pub fn panel_permissions(guild_id: GuildId) -> Vec<PermissionOverwrite> {
-    vec![PermissionOverwrite {
-        allow: Permissions::VIEW_CHANNEL
-            | Permissions::READ_MESSAGE_HISTORY
-            | Permissions::USE_EXTERNAL_EMOJIS,
-        deny: Permissions::SEND_MESSAGES
-            | Permissions::SEND_MESSAGES_IN_THREADS
-            | Permissions::CREATE_PUBLIC_THREADS
-            | Permissions::CREATE_PRIVATE_THREADS
-            | Permissions::ADD_REACTIONS
-            | Permissions::ATTACH_FILES
-            | Permissions::EMBED_LINKS
-            | Permissions::USE_APPLICATION_COMMANDS,
-        kind: PermissionOverwriteType::Role(guild_id.everyone_role()),
-    }]
+pub fn build_panel_message() -> CreateMessage {
+    CreateMessage::new()
+        .embed(build_panel_embed())
+        .add_file(CreateAttachment::bytes(
+            VOICE_PANEL_BYTES,
+            VOICE_PANEL_FILENAME,
+        ))
+        .components(build_control_panel())
+}
+
+pub fn panel_permissions(guild_id: GuildId, bot_id: UserId) -> Vec<PermissionOverwrite> {
+    vec![
+        PermissionOverwrite {
+            allow: Permissions::VIEW_CHANNEL
+                | Permissions::READ_MESSAGE_HISTORY
+                | Permissions::USE_EXTERNAL_EMOJIS,
+            deny: Permissions::SEND_MESSAGES
+                | Permissions::SEND_MESSAGES_IN_THREADS
+                | Permissions::CREATE_PUBLIC_THREADS
+                | Permissions::CREATE_PRIVATE_THREADS
+                | Permissions::ADD_REACTIONS
+                | Permissions::ATTACH_FILES
+                | Permissions::EMBED_LINKS
+                | Permissions::USE_APPLICATION_COMMANDS,
+            kind: PermissionOverwriteType::Role(guild_id.everyone_role()),
+        },
+        PermissionOverwrite {
+            allow: Permissions::VIEW_CHANNEL
+                | Permissions::SEND_MESSAGES
+                | Permissions::EMBED_LINKS
+                | Permissions::ATTACH_FILES
+                | Permissions::MANAGE_MESSAGES
+                | Permissions::READ_MESSAGE_HISTORY,
+            deny: Permissions::empty(),
+            kind: PermissionOverwriteType::Member(bot_id),
+        },
+    ]
 }
 
 pub async fn refresh_panel(
@@ -89,14 +113,14 @@ pub async fn refresh_panel(
     guild_id: GuildId,
     panel_channel_id: ChannelId,
 ) -> anyhow::Result<()> {
+    let bot_id = ctx.cache.current_user().id;
     let _ = panel_channel_id
         .edit(
             &ctx.http,
-            EditChannel::new().permissions(panel_permissions(guild_id)),
+            EditChannel::new().permissions(panel_permissions(guild_id, bot_id)),
         )
         .await;
 
-    let bot_id = ctx.cache.current_user().id;
     if let Ok(messages) = panel_channel_id
         .messages(&ctx.http, GetMessages::new().limit(20))
         .await
@@ -109,12 +133,7 @@ pub async fn refresh_panel(
     }
 
     panel_channel_id
-        .send_message(
-            &ctx.http,
-            CreateMessage::new()
-                .embed(build_panel_embed())
-                .components(build_control_panel()),
-        )
+        .send_message(&ctx.http, build_panel_message())
         .await?;
     Ok(())
 }
@@ -265,13 +284,14 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) -> anyhow::Res
             }
         };
 
+        let bot_id = ctx.cache.current_user().id;
         let panel_ch = match guild_id
             .create_channel(
                 &ctx.http,
                 CreateChannel::new(TEMP_VOICE_PANEL_NAME)
                     .kind(ChannelType::Text)
                     .category(category.id)
-                    .permissions(panel_permissions(guild_id)),
+                    .permissions(panel_permissions(guild_id, bot_id)),
             )
             .await
         {
@@ -297,12 +317,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) -> anyhow::Res
 
         if let Err(err) = panel_ch
             .id
-            .send_message(
-                &ctx.http,
-                CreateMessage::new()
-                    .embed(build_panel_embed())
-                    .components(build_control_panel()),
-            )
+            .send_message(&ctx.http, build_panel_message())
             .await
         {
             edit_cmd_embed(

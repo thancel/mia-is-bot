@@ -23,8 +23,8 @@ use crate::commands::prefix::{
     reply_embed, reply_err, split_first,
 };
 use crate::commands::voice::tempvoice::{
-    build_control_panel, build_panel_embed as tv_build_panel_embed, panel_permissions,
-    refresh_panel as tv_refresh_panel, TEMP_VOICE_PANEL_NAME, TEMP_VOICE_TRIGGER_NAME,
+    build_panel_message, panel_permissions, refresh_panel as tv_refresh_panel,
+    TEMP_VOICE_PANEL_NAME, TEMP_VOICE_TRIGGER_NAME,
 };
 use crate::commands::{bot_highest_role_position, get_guild_meta};
 use crate::db::{Giveaway, ReactionRoleItem, ReactionRolePanel};
@@ -1497,13 +1497,14 @@ pub async fn cmd_voice(
             )
             .await?;
 
+        let bot_id = ctx.cache.current_user().id;
         let panel_ch = guild_id
             .create_channel(
                 &ctx.http,
                 CreateChannel::new(TEMP_VOICE_PANEL_NAME)
                     .kind(ChannelType::Text)
                     .category(cat_id)
-                    .permissions(panel_permissions(guild_id)),
+                    .permissions(panel_permissions(guild_id, bot_id)),
             )
             .await?;
 
@@ -1517,12 +1518,7 @@ pub async fn cmd_voice(
 
         panel_ch
             .id
-            .send_message(
-                &ctx.http,
-                CreateMessage::new()
-                    .embed(tv_build_panel_embed())
-                    .components(build_control_panel()),
-            )
+            .send_message(&ctx.http, build_panel_message())
             .await?;
 
         send_log(
