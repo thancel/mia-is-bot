@@ -38,9 +38,20 @@ pub struct GuildConfig {
     pub ticket_count: u64,
     pub reaction_role_panels: HashMap<String, ReactionRolePanel>,
     pub giveaways: HashMap<String, Giveaway>,
+    /// Per-user saved temp voice preferences: user_id -> VoicePreset
+    pub voice_presets: HashMap<String, VoicePreset>,
     /// Preserves any unknown extra properties from existing JSON/Supabase records.
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VoicePreset {
+    pub name: Option<String>,
+    pub user_limit: Option<u32>,
+    /// Bitrate in bits per second (e.g. 64000, 96000, 128000, 256000, 384000)
+    pub bitrate: Option<u32>,
 }
 
 impl GuildConfig {

@@ -3,23 +3,46 @@ use serenity::all::{
     ActionRowComponent, ButtonStyle, ChannelId, ChannelType, ComponentInteraction,
     ComponentInteractionDataKind, Context, CreateActionRow, CreateAttachment, CreateButton,
     CreateChannel, CreateEmbed, CreateEmbedFooter, CreateInputText, CreateInteractionResponse,
-    CreateInteractionResponseFollowup, CreateInteractionResponseMessage, CreateMessage,
-    CreateModal, CreateSelectMenu, CreateSelectMenuKind, EditChannel, EditInteractionResponse,
-    EditMessage, GetMessages, GuildChannel, GuildId, InputTextStyle, Interaction, ModalInteraction,
-    PermissionOverwrite, PermissionOverwriteType, Permissions, ReactionType, RoleId, Timestamp,
-    User, UserId,
+    CreateInteractionResponseFollowup, CreateInteractionResponseMessage, CreateInvite,
+    CreateMessage, CreateModal, CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption,
+    EditChannel, EditInteractionResponse, EditMessage, GetMessages, GuildChannel, GuildId,
+    InputTextStyle, Interaction, ModalInteraction, PermissionOverwrite, PermissionOverwriteType,
+    Permissions, ReactionType, RoleId, Timestamp, User, UserId,
 };
 
 use crate::commands;
+use crate::commands::get_guild_meta;
 use crate::commands::moderation::giveaway::{build_giveaway_button, build_giveaway_embed};
+use crate::commands::tickets::ticket::ticket_category_info;
+use crate::commands::voice::tempvoice::guild_max_bitrate;
 use crate::db::GuildConfig;
 use crate::state::get_state;
 use crate::utils::embed_utils::{
-    edit_modal_embed, fixed_embed, followup_component_embed, format_timestamp_ms,
-    reply_component_embed, send_log,
+    edit_modal_embed, fixed_embed, followup_component_embed, reply_component_embed, send_log,
+    truncate_chars,
 };
+use crate::utils::ticket_transcript::{generate_html_transcript, TranscriptMetadata};
 
-// ── Ticket close + transcript helper ─────────────────────────────────────────
+// ── Ticket topic parsing helpers ─────────────────────────────────────────────
+
+fn parse_topic_user_id(topic: &str, key: &str) -> Option<UserId> {
+    let pattern = format!(r"{key}:\s*(\d+)");
+    let re = Regex::new(&pattern).ok()?;
+    re.captures(topic)
+        .and_then(|c| c[1].parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .map(UserId::new)
+}
+
+fn parse_topic_category(topic: &str) -> String {
+    let re = Regex::new(r"Category:\s*([^|]+)").expect("valid regex");
+    re.captures(topic)
+        .map(|c| c[1].trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "General Support".to_string())
+}
+
+// ── Ticket close + HTML transcript helper ────────────────────────────────────
 
 pub async fn handle_ticket_close(
     ctx: &Context,
@@ -29,76 +52,138 @@ pub async fn handle_ticket_close(
     close_reason: &str,
     cfg: &GuildConfig,
 ) {
-    let channel_name = ctx
-        .cache
-        .guild(guild_id)
-        .and_then(|g| g.channels.get(&channel_id).map(|c| c.name.clone()))
+    let guild_ch = resolve_guild_channel(ctx, guild_id, channel_id).await;
+    let channel_name = guild_ch
+        .as_ref()
+        .map(|c| c.name.clone())
         .unwrap_or_else(|| format!("ticket-{channel_id}"));
+    let topic = guild_ch
+        .as_ref()
+        .and_then(|c| c.topic.as_deref())
+        .unwrap_or("");
+
+    let owner_id = parse_topic_user_id(topic, "Ticket Owner");
+    let claimed_id = parse_topic_user_id(topic, "Claimed By");
+    let category_label = parse_topic_category(topic);
+
+    let owner_label = match owner_id {
+        Some(uid) => match guild_id.member(&ctx.http, uid).await {
+            Ok(m) => format!("{} ({uid})", m.user.tag()),
+            Err(_) => uid.to_string(),
+        },
+        None => "Unknown".to_string(),
+    };
+    let claimed_label = match claimed_id {
+        Some(uid) => match guild_id.member(&ctx.http, uid).await {
+            Ok(m) => format!("{} ({uid})", m.user.tag()),
+            Err(_) => uid.to_string(),
+        },
+        None => "Unclaimed".to_string(),
+    };
 
     let _ = channel_id
         .send_message(
             &ctx.http,
             CreateMessage::new().embed(fixed_embed(
                 0xFFA500,
-                "⏳ Ticket is closing. Saving transcript...",
+                "⏳ Ticket is closing. Generating HTML transcript...",
             )),
         )
         .await;
 
-    // Generate plain text transcript
+    let (guild_name, _, _) = get_guild_meta(ctx, guild_id).await;
+
+    // Fetch messages and generate styled Discord-Dark HTML transcript
     match channel_id
         .messages(&ctx.http, GetMessages::new().limit(100))
         .await
     {
         Ok(mut messages) => {
             messages.sort_by_key(|m| (m.timestamp, m.id));
+            let msg_count = messages.len();
 
-            let mut transcript = format!(
-                "Transcript for {channel_name}\nClosed by: {}\nReason: {close_reason}\n\n",
-                closed_by.tag()
-            );
+            let closed_by_str = format!("{} ({})", closed_by.tag(), closed_by.id);
+            let meta = TranscriptMetadata {
+                guild_name: guild_name.as_str(),
+                channel_name: channel_name.as_str(),
+                category: category_label.as_str(),
+                owner_label: owner_label.as_str(),
+                claimed_by: claimed_label.as_str(),
+                closed_by: closed_by_str.as_str(),
+                close_reason,
+            };
+            let html = generate_html_transcript(&meta, &messages);
+            let html_bytes = html.into_bytes();
+            let filename = format!("{channel_name}-transcript.html");
 
-            for m in &messages {
-                if m.author.bot {
-                    continue;
-                }
-                let time = format_timestamp_ms(m.timestamp.unix_timestamp() * 1000);
-                transcript.push_str(&format!("[{time}] {}: {}\n", m.author.tag(), m.content));
-                if !m.attachments.is_empty() {
-                    let urls: Vec<&str> = m.attachments.iter().map(|a| a.url.as_str()).collect();
-                    transcript.push_str(&format!("  [Attachments: {}]\n", urls.join(", ")));
-                }
-            }
+            let owner_field = owner_id
+                .map(|id| format!("<@{id}>"))
+                .unwrap_or_else(|| "Unknown".to_string());
+            let claimed_field = claimed_id
+                .map(|id| format!("<@{id}>"))
+                .unwrap_or_else(|| "Unclaimed".to_string());
 
+            let log_embed = CreateEmbed::new()
+                .color(0x5865F2)
+                .title("🎫 Ticket Closed")
+                .fields([
+                    ("Channel", format!("#{channel_name}"), true),
+                    ("Category", category_label.clone(), true),
+                    ("Messages", msg_count.to_string(), true),
+                    ("Opened By", owner_field, true),
+                    ("Claimed By", claimed_field, true),
+                    (
+                        "Closed By",
+                        format!("<@{}> ({})", closed_by.id, closed_by.tag()),
+                        true,
+                    ),
+                    ("Reason", close_reason.to_string(), false),
+                ])
+                .footer(CreateEmbedFooter::new(
+                    "Open the attached .html file in any browser to view the full transcript.",
+                ))
+                .timestamp(Timestamp::now());
+
+            // Send HTML transcript to ticket log channel
             if let Some(ref log_id_str) = cfg.ticket_log_channel_id {
                 if let Ok(log_u64) = log_id_str.parse::<u64>() {
                     if log_u64 > 0 {
-                        let attachment = CreateAttachment::bytes(
-                            transcript.into_bytes(),
-                            format!("{channel_name}-transcript.txt"),
-                        );
-                        let log_embed = CreateEmbed::new()
-                            .color(0x5865F2)
-                            .title("🎫 Ticket Closed")
-                            .fields([
-                                ("Channel", channel_name.clone(), true),
-                                (
-                                    "Closed By",
-                                    format!("<@{}> ({})", closed_by.id, closed_by.tag()),
-                                    true,
-                                ),
-                                ("Reason", close_reason.to_string(), false),
-                            ])
-                            .timestamp(Timestamp::now());
-
+                        let attachment =
+                            CreateAttachment::bytes(html_bytes.clone(), filename.as_str());
                         let _ = ChannelId::new(log_u64)
                             .send_message(
                                 &ctx.http,
-                                CreateMessage::new().embed(log_embed).add_file(attachment),
+                                CreateMessage::new()
+                                    .embed(log_embed.clone())
+                                    .add_file(attachment),
                             )
                             .await;
                     }
                 }
+            }
+
+            // Also DM transcript copy to ticket owner if their DMs are open
+            if let Some(oid) = owner_id {
+                let dm_attachment = CreateAttachment::bytes(html_bytes, filename.as_str());
+                let dm_embed = CreateEmbed::new()
+                    .color(0x5865F2)
+                    .title(format!("🎫 Your Ticket in {guild_name} Was Closed"))
+                    .fields([
+                        ("Ticket", format!("#{channel_name}"), true),
+                        ("Category", category_label, true),
+                        ("Reason", close_reason.to_string(), false),
+                    ])
+                    .footer(CreateEmbedFooter::new(
+                        "A copy of your HTML transcript is attached.",
+                    ))
+                    .timestamp(Timestamp::now());
+
+                let _ = oid
+                    .direct_message(
+                        &ctx.http,
+                        CreateMessage::new().embed(dm_embed).add_file(dm_attachment),
+                    )
+                    .await;
             }
         }
         Err(err) => {
@@ -152,10 +237,7 @@ pub async fn handle(ctx: &Context, interaction: Interaction) {
         }
         Interaction::Component(comp) => {
             if let Err(err) = handle_component(ctx, &comp).await {
-                eprintln!(
-                    "❌ Component error ({}): {err:?}",
-                    comp.data.custom_id
-                );
+                eprintln!("❌ Component error ({}): {err:?}", comp.data.custom_id);
             }
         }
         Interaction::Modal(modal) => {
@@ -245,7 +327,102 @@ fn is_ticket_admin(comp: &ComponentInteraction, cfg: &GuildConfig) -> bool {
     has_admin || has_role
 }
 
-// ── Component Interactions (Buttons & User Select Menus) ─────────────────────
+/// Find an existing open ticket channel owned by `user_id` inside the guild's ticket category.
+fn find_existing_user_ticket(
+    ctx: &Context,
+    guild_id: GuildId,
+    cfg: &GuildConfig,
+    user_id: UserId,
+) -> Option<ChannelId> {
+    let cat_id = cfg
+        .ticket_category_id
+        .as_deref()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .map(ChannelId::new)?;
+    let needle = format!("Ticket Owner: {user_id}");
+
+    ctx.cache.guild(guild_id).and_then(|g| {
+        g.channels
+            .values()
+            .find(|c| {
+                c.parent_id == Some(cat_id)
+                    && c.name.starts_with("ticket-")
+                    && c.topic.as_deref().map(|t| t.contains(&needle)).unwrap_or(false)
+            })
+            .map(|c| c.id)
+    })
+}
+
+async fn open_ticket_modal(
+    ctx: &Context,
+    comp: &ComponentInteraction,
+    guild_id: GuildId,
+    category_key: &str,
+) -> anyhow::Result<()> {
+    let state = get_state(ctx).await;
+    let cfg = state.db.get_guild_config(&guild_id.to_string()).await?;
+    if cfg.ticket_category_id.is_none() {
+        reply_component_embed(
+            ctx,
+            comp,
+            fixed_embed(
+                0xED4245,
+                "❌ Ticket system incomplete. Missing category in config.",
+            ),
+            true,
+        )
+        .await?;
+        return Ok(());
+    }
+
+    // Prevent opening duplicate simultaneous tickets
+    if let Some(existing_ch) = find_existing_user_ticket(ctx, guild_id, &cfg, comp.user.id) {
+        reply_component_embed(
+            ctx,
+            comp,
+            fixed_embed(
+                0xED4245,
+                format!("❌ You already have an open ticket: <#{existing_ch}>."),
+            ),
+            true,
+        )
+        .await?;
+        return Ok(());
+    }
+
+    let (emoji, label, _) = ticket_category_info(category_key);
+    let modal_title = truncate_chars(&format!("{emoji} {label} Ticket"), 45);
+    let subject_input = CreateInputText::new(InputTextStyle::Short, "Subject", "ticket_subject")
+        .placeholder("Short summary of your request")
+        .min_length(2)
+        .max_length(100)
+        .required(true);
+    let reason_input = CreateInputText::new(
+        InputTextStyle::Paragraph,
+        "Description / Details",
+        "ticket_reason",
+    )
+    .placeholder("Please provide all relevant details so staff can help you quickly...")
+    .min_length(5)
+    .max_length(1000)
+    .required(true);
+
+    let modal = CreateModal::new(
+        format!("ticket_modal_create_{category_key}"),
+        modal_title,
+    )
+    .components(vec![
+        CreateActionRow::InputText(subject_input),
+        CreateActionRow::InputText(reason_input),
+    ]);
+
+    comp.create_response(&ctx.http, CreateInteractionResponse::Modal(modal))
+        .await?;
+    Ok(())
+}
+
+// ── Component Interactions (Buttons, String Select & User Select Menus) ──────
 
 async fn handle_component(ctx: &Context, comp: &ComponentInteraction) -> anyhow::Result<()> {
     let Some(guild_id) = comp.guild_id else {
@@ -257,8 +434,103 @@ async fn handle_component(ctx: &Context, comp: &ComponentInteraction) -> anyhow:
         ComponentInteractionDataKind::UserSelect { values } => {
             handle_user_select(ctx, comp, guild_id, values).await
         }
+        ComponentInteractionDataKind::StringSelect { values } => {
+            handle_string_select(ctx, comp, guild_id, values).await
+        }
         _ => Ok(()),
     }
+}
+
+async fn handle_string_select(
+    ctx: &Context,
+    comp: &ComponentInteraction,
+    guild_id: GuildId,
+    values: &[String],
+) -> anyhow::Result<()> {
+    let custom_id = comp.data.custom_id.as_str();
+
+    // ── Ticket Category Select Menu ──────────────────────────────────────────
+    if custom_id == "ticket_category_select" {
+        let category_key = values.first().map(|s| s.as_str()).unwrap_or("support");
+        return open_ticket_modal(ctx, comp, guild_id, category_key).await;
+    }
+
+    // ── Temp Voice Bitrate Select Menu ───────────────────────────────────────
+    if custom_id == "tv_select_bitrate" {
+        comp.defer(&ctx.http).await?;
+
+        let state = get_state(ctx).await;
+        let voice_channel_id = member_voice_channel_id(ctx, guild_id, comp.user.id);
+        let is_valid_owner = match voice_channel_id {
+            Some(vc_id) => {
+                state.temp_voice_channels.read().await.get(&vc_id) == Some(&comp.user.id)
+            }
+            None => false,
+        };
+
+        if !is_valid_owner {
+            followup_component_embed(
+                ctx,
+                comp,
+                fixed_embed(
+                    0xED4245,
+                    "❌ Action failed: You must be the owner and inside the channel.",
+                ),
+                true,
+            )
+            .await?;
+            return Ok(());
+        }
+
+        let vc_id = voice_channel_id.expect("checked");
+        let max_bps = guild_max_bitrate(ctx, guild_id);
+        let raw_bps = values
+            .first()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(64_000)
+            .clamp(8_000, max_bps);
+
+        if let Err(err) = vc_id
+            .edit(&ctx.http, EditChannel::new().bitrate(raw_bps))
+            .await
+        {
+            followup_component_embed(
+                ctx,
+                comp,
+                fixed_embed(0xED4245, format!("❌ Failed to change bitrate: {err}")),
+                true,
+            )
+            .await?;
+            return Ok(());
+        }
+
+        // Save to user's room preset
+        let uid_str = comp.user.id.to_string();
+        let _ = state
+            .db
+            .update_guild_config(&guild_id.to_string(), |c| {
+                let preset = c.voice_presets.entry(uid_str).or_default();
+                preset.bitrate = Some(raw_bps);
+            })
+            .await;
+
+        let kbps = raw_bps / 1000;
+        comp.edit_response(
+            &ctx.http,
+            EditInteractionResponse::new()
+                .content("")
+                .components(vec![])
+                .embed(fixed_embed(
+                    0x57F287,
+                    format!(
+                        "🎧 Audio bitrate set to **{kbps} kbps** *(saved to your room preset)*."
+                    ),
+                )),
+        )
+        .await?;
+    }
+
+    Ok(())
 }
 
 async fn handle_button(
@@ -443,31 +715,9 @@ async fn handle_button(
     }
 
     // ── Ticket Buttons ───────────────────────────────────────────────────────
+    // Backward compatibility with legacy "Create Ticket" button panels
     if custom_id == "ticket_create" {
-        let cfg = state.db.get_guild_config(&guild_id_str).await?;
-        if cfg.ticket_category_id.is_none() {
-            reply_component_embed(
-                ctx,
-                comp,
-                fixed_embed(
-                    0xED4245,
-                    "❌ Ticket system incomplete. Missing category in config.",
-                ),
-                true,
-            )
-            .await?;
-            return Ok(());
-        }
-
-        let input = CreateInputText::new(InputTextStyle::Paragraph, "Reason", "ticket_reason")
-            .placeholder("Why are you opening this ticket?")
-            .required(true);
-        let modal = CreateModal::new("ticket_modal_create", "🎫 Open Ticket")
-            .components(vec![CreateActionRow::InputText(input)]);
-
-        comp.create_response(&ctx.http, CreateInteractionResponse::Modal(modal))
-            .await?;
-        return Ok(());
+        return open_ticket_modal(ctx, comp, guild_id, "support").await;
     }
 
     if custom_id == "ticket_accept" {
@@ -478,14 +728,12 @@ async fn handle_button(
         }
 
         let guild_ch = resolve_guild_channel(ctx, guild_id, comp.channel_id).await;
-        let owner_re = Regex::new(r"Ticket Owner: (\d+)").expect("valid regex");
-        let owner_id = guild_ch
+        let topic = guild_ch
             .as_ref()
             .and_then(|ch| ch.topic.as_deref())
-            .and_then(|t| owner_re.captures(t))
-            .and_then(|c| c[1].parse::<u64>().ok())
-            .filter(|&v| v > 0)
-            .map(UserId::new);
+            .unwrap_or("");
+        let owner_id = parse_topic_user_id(topic, "Ticket Owner");
+        let existing_claimer = parse_topic_user_id(topic, "Claimed By");
 
         if let Some(oid) = owner_id {
             let overwrite = PermissionOverwrite {
@@ -499,23 +747,139 @@ async fn handle_button(
             let _ = comp.channel_id.create_permission(&ctx.http, overwrite).await;
         }
 
-        let close_row = CreateActionRow::Buttons(vec![CreateButton::new("ticket_close_btn")
+        let claim_btn = if existing_claimer.is_some() {
+            CreateButton::new("ticket_claim")
+                .emoji(ReactionType::Unicode("✋".to_string()))
+                .label("Claimed")
+                .style(ButtonStyle::Success)
+                .disabled(true)
+        } else {
+            CreateButton::new("ticket_claim")
+                .emoji(ReactionType::Unicode("✋".to_string()))
+                .label("Claim Ticket")
+                .style(ButtonStyle::Primary)
+        };
+        let close_btn = CreateButton::new("ticket_close_btn")
             .emoji(ReactionType::Unicode("🔒".to_string()))
             .label("Close Ticket")
-            .style(ButtonStyle::Danger)]);
+            .style(ButtonStyle::Danger);
 
         let _ = comp
             .channel_id
             .edit_message(
                 &ctx.http,
                 comp.message.id,
-                EditMessage::new().components(vec![close_row]),
+                EditMessage::new().components(vec![CreateActionRow::Buttons(vec![
+                    claim_btn, close_btn,
+                ])]),
             )
             .await;
 
         let mut msg = CreateInteractionResponseMessage::new().embed(fixed_embed(
             0x57F287,
             "✅ **Ticket Accepted!** Staff will assist you shortly. You may now send messages.",
+        ));
+        if let Some(oid) = owner_id {
+            msg = msg.content(format!("<@{oid}>"));
+        }
+        comp.create_response(&ctx.http, CreateInteractionResponse::Message(msg))
+            .await?;
+        return Ok(());
+    }
+
+    if custom_id == "ticket_claim" {
+        let cfg = state.db.get_guild_config(&guild_id_str).await?;
+        if !is_ticket_admin(comp, &cfg) {
+            reply_component_embed(
+                ctx,
+                comp,
+                fixed_embed(0xED4245, "❌ Only staff/admins can claim tickets."),
+                true,
+            )
+            .await?;
+            return Ok(());
+        }
+
+        let guild_ch = resolve_guild_channel(ctx, guild_id, comp.channel_id).await;
+        let current_topic = guild_ch
+            .as_ref()
+            .and_then(|ch| ch.topic.as_deref())
+            .unwrap_or("");
+
+        if let Some(already) = parse_topic_user_id(current_topic, "Claimed By") {
+            reply_component_embed(
+                ctx,
+                comp,
+                fixed_embed(
+                    0xED4245,
+                    format!("❌ This ticket has already been claimed by <@{already}>."),
+                ),
+                true,
+            )
+            .await?;
+            return Ok(());
+        }
+
+        let owner_id = parse_topic_user_id(current_topic, "Ticket Owner");
+
+        // Ensure ticket owner can send messages when a staff member claims the ticket directly
+        if let Some(oid) = owner_id {
+            let overwrite = PermissionOverwrite {
+                allow: Permissions::VIEW_CHANNEL
+                    | Permissions::SEND_MESSAGES
+                    | Permissions::READ_MESSAGE_HISTORY
+                    | Permissions::ATTACH_FILES,
+                deny: Permissions::empty(),
+                kind: PermissionOverwriteType::Member(oid),
+            };
+            let _ = comp.channel_id.create_permission(&ctx.http, overwrite).await;
+        }
+
+        // Persist claimer in channel topic for transcript metadata & duplicate checks
+        let new_topic = if current_topic.is_empty() {
+            format!("Claimed By: {}", comp.user.id)
+        } else {
+            format!("{current_topic} | Claimed By: {}", comp.user.id)
+        };
+        let _ = comp
+            .channel_id
+            .edit(&ctx.http, EditChannel::new().topic(new_topic.as_str()))
+            .await;
+
+        let staff_display = comp
+            .member
+            .as_ref()
+            .map(|m| m.display_name().to_string())
+            .unwrap_or_else(|| comp.user.name.clone());
+        let claim_label = truncate_chars(&format!("Claimed by {staff_display}"), 80);
+
+        let updated_row = CreateActionRow::Buttons(vec![
+            CreateButton::new("ticket_claim")
+                .emoji(ReactionType::Unicode("✋".to_string()))
+                .label(claim_label)
+                .style(ButtonStyle::Success)
+                .disabled(true),
+            CreateButton::new("ticket_close_btn")
+                .emoji(ReactionType::Unicode("🔒".to_string()))
+                .label("Close Ticket")
+                .style(ButtonStyle::Danger),
+        ]);
+
+        let _ = comp
+            .channel_id
+            .edit_message(
+                &ctx.http,
+                comp.message.id,
+                EditMessage::new().components(vec![updated_row]),
+            )
+            .await;
+
+        let mut msg = CreateInteractionResponseMessage::new().embed(fixed_embed(
+            0x5865F2,
+            format!(
+                "✋ **Ticket Claimed!** <@{}> will be assisting you. Feel free to send messages now.",
+                comp.user.id
+            ),
         ));
         if let Some(oid) = owner_id {
             msg = msg.content(format!("<@{oid}>"));
@@ -589,8 +953,33 @@ async fn handle_button(
         "tv_claim",
         "tv_transfer",
         "tv_delete",
+        "tv_invite",
+        "tv_bitrate",
+        "tv_reset_preset",
     ];
     if !TV_BUTTONS.contains(&custom_id) {
+        return Ok(());
+    }
+
+    // Reset preset can be used anytime (even outside a voice channel)
+    if custom_id == "tv_reset_preset" {
+        let uid_str = comp.user.id.to_string();
+        state
+            .db
+            .update_guild_config(&guild_id_str, |c| {
+                c.voice_presets.remove(&uid_str);
+            })
+            .await?;
+        reply_component_embed(
+            ctx,
+            comp,
+            fixed_embed(
+                0x57F287,
+                "♻️ Your saved Temp Voice preset (room name, user limit & bitrate) has been reset to default.",
+            ),
+            true,
+        )
+        .await?;
         return Ok(());
     }
 
@@ -730,12 +1119,16 @@ async fn handle_button(
 
     // User select menu actions
     let action_name = custom_id.trim_start_matches("tv_");
-    if matches!(action_name, "trust" | "kick" | "block" | "transfer") {
+    if matches!(
+        action_name,
+        "trust" | "kick" | "block" | "transfer" | "invite"
+    ) {
         let label = match action_name {
             "trust" => "👤 Select a user to Trust / Untrust",
             "kick" => "🦶 Select a user to Kick",
             "block" => "🚫 Select a user to Block / Unblock",
             "transfer" => "🔄 Select user for Ownership Transfer",
+            "invite" => "📩 Select a user to Invite via DM",
             _ => "Select a user",
         };
 
@@ -763,12 +1156,53 @@ async fn handle_button(
     }
 
     match custom_id {
+        "tv_bitrate" => {
+            let max_bps = guild_max_bitrate(ctx, guild_id);
+            let presets: &[(u32, &str, &str)] = &[
+                (32_000, "32 kbps — Low Bandwidth", "Save data / slow connection"),
+                (64_000, "64 kbps — Standard", "Default Discord voice quality"),
+                (96_000, "96 kbps — High", "Clear voice & casual music"),
+                (128_000, "128 kbps — Boost Lv.1", "Crisp high-definition audio"),
+                (256_000, "256 kbps — Boost Lv.2", "Studio quality audio"),
+                (384_000, "384 kbps — Boost Lv.3", "Maximum Discord audio quality"),
+            ];
+
+            let options: Vec<CreateSelectMenuOption> = presets
+                .iter()
+                .filter(|(bps, _, _)| *bps <= max_bps)
+                .map(|(bps, label, desc)| {
+                    CreateSelectMenuOption::new(*label, bps.to_string()).description(*desc)
+                })
+                .collect();
+
+            let select = CreateSelectMenu::new(
+                "tv_select_bitrate",
+                CreateSelectMenuKind::String { options },
+            )
+            .placeholder("🎧 Choose audio bitrate...");
+
+            comp.create_response(
+                &ctx.http,
+                CreateInteractionResponse::Message(
+                    CreateInteractionResponseMessage::new()
+                        .content(format!(
+                            "**🎧 Select Audio Bitrate** *(Server max: {} kbps)*",
+                            max_bps / 1000
+                        ))
+                        .components(vec![CreateActionRow::SelectMenu(select)])
+                        .ephemeral(true),
+                ),
+            )
+            .await?;
+        }
+
         "tv_rename" => {
-            let input = CreateInputText::new(InputTextStyle::Short, "New Channel Name", "input_rename")
-                .placeholder(vc.name.as_str())
-                .min_length(1)
-                .max_length(50)
-                .required(true);
+            let input =
+                CreateInputText::new(InputTextStyle::Short, "New Channel Name", "input_rename")
+                    .placeholder(vc.name.as_str())
+                    .min_length(1)
+                    .max_length(50)
+                    .required(true);
             let modal = CreateModal::new("tv_modal_rename", "✏️ Rename Channel")
                 .components(vec![CreateActionRow::InputText(input)]);
             comp.create_response(&ctx.http, CreateInteractionResponse::Modal(modal))
@@ -975,6 +1409,99 @@ async fn handle_user_select(
         return Ok(());
     };
 
+    if action == "invite" {
+        if target_user_id == comp.user.id {
+            comp.edit_response(
+                &ctx.http,
+                EditInteractionResponse::new()
+                    .content("")
+                    .components(vec![])
+                    .embed(fixed_embed(0xED4245, "❌ You cannot invite yourself!")),
+            )
+            .await?;
+            return Ok(());
+        }
+        if target_member.user.bot {
+            comp.edit_response(
+                &ctx.http,
+                EditInteractionResponse::new()
+                    .content("")
+                    .components(vec![])
+                    .embed(fixed_embed(0xED4245, "❌ You cannot invite a bot via DM.")),
+            )
+            .await?;
+            return Ok(());
+        }
+
+        // Grant join access so they can join even if the room is locked
+        let overwrite = PermissionOverwrite {
+            allow: Permissions::CONNECT | Permissions::SPEAK | Permissions::STREAM,
+            deny: Permissions::empty(),
+            kind: PermissionOverwriteType::Member(target_user_id),
+        };
+        let _ = vc_id.create_permission(&ctx.http, overwrite).await;
+
+        let invite_url = vc_id
+            .create_invite(
+                &ctx.http,
+                CreateInvite::new().max_age(300).max_uses(1).unique(true),
+            )
+            .await
+            .map(|inv| inv.url())
+            .ok();
+
+        let (guild_name, _, _) = get_guild_meta(ctx, guild_id).await;
+        let dm_desc = match &invite_url {
+            Some(url) => format!(
+                "<@{}> invited you to join **{}** in **{}**!\n\n🔗 **Click to join:** {url}\n*(Invite expires in 5 minutes)*",
+                comp.user.id, vc.name, guild_name
+            ),
+            None => format!(
+                "<@{}> invited you to join <#{vc_id}> (**{}**) in **{}**!",
+                comp.user.id, vc.name, guild_name
+            ),
+        };
+
+        let dm_sent = target_member
+            .user
+            .direct_message(
+                &ctx.http,
+                CreateMessage::new().embed(
+                    CreateEmbed::new()
+                        .color(0x5865F2)
+                        .title("📩 Voice Room Invitation")
+                        .description(dm_desc)
+                        .timestamp(Timestamp::now()),
+                ),
+            )
+            .await
+            .is_ok();
+
+        let reply_msg = if dm_sent {
+            format!(
+                "📩 Sent a DM invite to **{}** and granted them access to **{}**!",
+                target_member.display_name(),
+                vc.name
+            )
+        } else {
+            format!(
+                "⚠️ **{}** has DMs closed, so I couldn't DM them — however they have been **granted access** to join **{}** directly.",
+                target_member.display_name(),
+                vc.name
+            )
+        };
+
+        comp.edit_response(
+            &ctx.http,
+            EditInteractionResponse::new()
+                .content("")
+                .components(vec![])
+                .embed(fixed_embed(if dm_sent { 0x57F287 } else { 0xFFA500 }, reply_msg)),
+        )
+        .await?;
+        return Ok(());
+    }
+
     if action == "trust" {
         let (allow, _) = get_overwrite_for_member(&vc, target_user_id);
         let has_trust = allow.contains(Permissions::CONNECT);
@@ -992,7 +1519,10 @@ async fn handle_user_select(
                             .components(vec![])
                             .embed(fixed_embed(
                                 0x57F287,
-                                format!("✅ **{}** has been **untrusted**.", target_member.display_name()),
+                                format!(
+                                    "✅ **{}** has been **untrusted**.",
+                                    target_member.display_name()
+                                ),
                             )),
                     )
                     .await?;
@@ -1145,7 +1675,10 @@ async fn handle_user_select(
                             .components(vec![])
                             .embed(fixed_embed(
                                 0x57F287,
-                                format!("✅ **{}** has been **unblocked**.", target_member.display_name()),
+                                format!(
+                                    "✅ **{}** has been **unblocked**.",
+                                    target_member.display_name()
+                                ),
                             )),
                     )
                     .await?;
@@ -1331,11 +1864,23 @@ async fn handle_modal(ctx: &Context, modal: &ModalInteraction) -> anyhow::Result
     let state = get_state(ctx).await;
     let guild_id_str = guild_id.to_string();
 
-    // ── Ticket Create Modal ──────────────────────────────────────────────────
-    if custom_id == "ticket_modal_create" {
+    // ── Ticket Create Modal (categorized & legacy) ───────────────────────────
+    if custom_id == "ticket_modal_create" || custom_id.starts_with("ticket_modal_create_") {
         modal.defer_ephemeral(&ctx.http).await?;
 
+        let category_key = custom_id
+            .strip_prefix("ticket_modal_create_")
+            .unwrap_or("support");
+        let (cat_emoji, cat_label, cat_slug) = ticket_category_info(category_key);
+
+        let subject = get_modal_input(modal, "ticket_subject")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Support Request")
+            .to_string();
         let reason = get_modal_input(modal, "ticket_reason")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .unwrap_or("No reason provided")
             .to_string();
 
@@ -1346,7 +1891,8 @@ async fn handle_modal(ctx: &Context, modal: &ModalInteraction) -> anyhow::Result
             })
             .await?;
 
-        let ticket_name = format!("ticket-{:04}", updated_cfg.ticket_count);
+        let ticket_name = format!("ticket-{cat_slug}-{:04}", updated_cfg.ticket_count);
+        let bot_id = ctx.cache.current_user().id;
 
         let mut overwrites = vec![
             PermissionOverwrite {
@@ -1361,6 +1907,16 @@ async fn handle_modal(ctx: &Context, modal: &ModalInteraction) -> anyhow::Result
                 deny: Permissions::SEND_MESSAGES,
                 kind: PermissionOverwriteType::Member(modal.user.id),
             },
+            PermissionOverwrite {
+                allow: Permissions::VIEW_CHANNEL
+                    | Permissions::SEND_MESSAGES
+                    | Permissions::EMBED_LINKS
+                    | Permissions::ATTACH_FILES
+                    | Permissions::MANAGE_CHANNELS
+                    | Permissions::READ_MESSAGE_HISTORY,
+                deny: Permissions::empty(),
+                kind: PermissionOverwriteType::Member(bot_id),
+            },
         ];
 
         if let Some(ref role_id_str) = updated_cfg.ticket_admin_role_id {
@@ -1369,7 +1925,8 @@ async fn handle_modal(ctx: &Context, modal: &ModalInteraction) -> anyhow::Result
                     overwrites.push(PermissionOverwrite {
                         allow: Permissions::VIEW_CHANNEL
                             | Permissions::SEND_MESSAGES
-                            | Permissions::READ_MESSAGE_HISTORY,
+                            | Permissions::READ_MESSAGE_HISTORY
+                            | Permissions::ATTACH_FILES,
                         deny: Permissions::empty(),
                         kind: PermissionOverwriteType::Role(RoleId::new(rid_u64)),
                     });
@@ -1390,9 +1947,10 @@ async fn handle_modal(ctx: &Context, modal: &ModalInteraction) -> anyhow::Result
                     .unwrap_or(true)
             });
 
+        let topic = format!("Ticket Owner: {} | Category: {cat_label}", modal.user.id);
         let mut ch_builder = CreateChannel::new(ticket_name.as_str())
             .kind(ChannelType::Text)
-            .topic(format!("Ticket Owner: {}", modal.user.id))
+            .topic(topic)
             .permissions(overwrites);
         if let Some(pid) = parent_id {
             ch_builder = ch_builder.category(pid);
@@ -1402,20 +1960,30 @@ async fn handle_modal(ctx: &Context, modal: &ModalInteraction) -> anyhow::Result
             Ok(new_ticket_ch) => {
                 let welcome_embed = CreateEmbed::new()
                     .color(0x5865F2)
-                    .title(format!("🎫 {ticket_name}"))
+                    .title(format!("{cat_emoji} {ticket_name}"))
                     .description(format!(
-                        "**Ticket by** <@{}>\n\n**Reason:** {reason}\n\n*Please wait until a staff member accepts your ticket to start chatting.*",
+                        "**Opened by:** <@{}>\n*Please wait until a staff member accepts or claims your ticket to start chatting.*",
                         modal.user.id
                     ))
+                    .fields([
+                        ("📂 Category", format!("{cat_emoji} {cat_label}"), true),
+                        ("📌 Subject", subject, true),
+                        ("📝 Details", reason, false),
+                    ])
                     .footer(CreateEmbedFooter::new(
-                        "Staff can accept or reject this ticket below.",
-                    ));
+                        "Staff can Accept, Claim, Reject, or Close this ticket below.",
+                    ))
+                    .timestamp(Timestamp::now());
 
                 let action_row = CreateActionRow::Buttons(vec![
                     CreateButton::new("ticket_accept")
                         .emoji(ReactionType::Unicode("✅".to_string()))
                         .label("Accept")
                         .style(ButtonStyle::Success),
+                    CreateButton::new("ticket_claim")
+                        .emoji(ReactionType::Unicode("✋".to_string()))
+                        .label("Claim")
+                        .style(ButtonStyle::Primary),
                     CreateButton::new("ticket_reject")
                         .emoji(ReactionType::Unicode("❌".to_string()))
                         .label("Reject")
@@ -1491,6 +2059,7 @@ async fn handle_modal(ctx: &Context, modal: &ModalInteraction) -> anyhow::Result
     }
 
     let vc_id = voice_channel_id.expect("checked");
+    let uid_str = modal.user.id.to_string();
 
     if custom_id == "tv_modal_rename" {
         let name = get_modal_input(modal, "input_rename")
@@ -1509,10 +2078,24 @@ async fn handle_modal(ctx: &Context, modal: &ModalInteraction) -> anyhow::Result
         vc_id
             .edit(&ctx.http, EditChannel::new().name(name.as_str()))
             .await?;
+
+        // Save room name to user's preset
+        let saved_name = name.clone();
+        let _ = state
+            .db
+            .update_guild_config(&guild_id_str, |c| {
+                let preset = c.voice_presets.entry(uid_str).or_default();
+                preset.name = Some(saved_name);
+            })
+            .await;
+
         edit_modal_embed(
             ctx,
             modal,
-            fixed_embed(0x57F287, format!("✅ Channel renamed to **{name}**!")),
+            fixed_embed(
+                0x57F287,
+                format!("✅ Channel renamed to **{name}** *(saved to your room preset)*!"),
+            ),
         )
         .await?;
         return Ok(());
@@ -1550,6 +2133,16 @@ async fn handle_modal(ctx: &Context, modal: &ModalInteraction) -> anyhow::Result
         vc_id
             .edit(&ctx.http, EditChannel::new().user_limit(limit))
             .await?;
+
+        // Save user limit to user's preset
+        let _ = state
+            .db
+            .update_guild_config(&guild_id_str, |c| {
+                let preset = c.voice_presets.entry(uid_str).or_default();
+                preset.user_limit = Some(limit);
+            })
+            .await;
+
         let display_limit = if limit == 0 {
             "Unlimited".to_string()
         } else {
@@ -1558,7 +2151,12 @@ async fn handle_modal(ctx: &Context, modal: &ModalInteraction) -> anyhow::Result
         edit_modal_embed(
             ctx,
             modal,
-            fixed_embed(0x57F287, format!("✅ User limit set to **{display_limit}**.")),
+            fixed_embed(
+                0x57F287,
+                format!(
+                    "✅ User limit set to **{display_limit}** *(saved to your room preset)*."
+                ),
+            ),
         )
         .await?;
     }

@@ -3,10 +3,10 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use serenity::all::{
-    ButtonStyle, ChannelId, ChannelType, Colour, Context, CreateActionRow, CreateAllowedMentions,
-    CreateAttachment, CreateButton, CreateChannel, CreateEmbed, CreateEmbedFooter, CreateMessage,
-    EditMessage, GuildId, Message, MessageId, PermissionOverwrite, PermissionOverwriteType,
-    Permissions, ReactionType, RoleId, Timestamp, UserId,
+    ChannelId, ChannelType, Colour, Context, CreateAllowedMentions, CreateAttachment,
+    CreateChannel, CreateEmbed, CreateEmbedFooter, CreateMessage, EditMessage, GuildId, Message,
+    MessageId, PermissionOverwrite, PermissionOverwriteType, Permissions, RoleId, Timestamp,
+    UserId,
 };
 
 use crate::commands::moderation::giveaway::{
@@ -22,6 +22,7 @@ use crate::commands::prefix::{
     check_perm, member_guild_permissions, parse_channel_id, parse_role_id, parse_user_id,
     reply_embed, reply_err, split_first,
 };
+use crate::commands::tickets::ticket::build_ticket_panel_message;
 use crate::commands::voice::tempvoice::{
     build_panel_message, panel_permissions, refresh_panel as tv_refresh_panel,
     TEMP_VOICE_PANEL_NAME, TEMP_VOICE_TRIGGER_NAME,
@@ -1136,22 +1137,6 @@ pub async fn cmd_ticket(
     let perms = member_guild_permissions(ctx, guild_id, msg.author.id).await;
     let is_guild_admin = perms.administrator();
 
-    let panel_embed = || {
-        CreateEmbed::new()
-            .color(0x5865F2)
-            .title("🎫 Support Tickets")
-            .description("Click the button below to open a private ticket for support.")
-            .footer(CreateEmbedFooter::new(
-                "Our support team will be with you shortly.",
-            ))
-    };
-    let panel_row = || {
-        CreateActionRow::Buttons(vec![CreateButton::new("ticket_create")
-            .emoji(ReactionType::Unicode("📩".to_string()))
-            .label("Create Ticket")
-            .style(ButtonStyle::Primary)])
-    };
-
     if sub == "setup" {
         if !is_guild_admin {
             return reply_err(ctx, msg, "❌ **Admin Only:** You lack permission.").await;
@@ -1204,11 +1189,23 @@ pub async fn cmd_ticket(
             }
         };
 
-        let overwrites = vec![PermissionOverwrite {
-            allow: Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY,
-            deny: Permissions::SEND_MESSAGES,
-            kind: PermissionOverwriteType::Role(guild_id.everyone_role()),
-        }];
+        let bot_id = ctx.cache.current_user().id;
+        let overwrites = vec![
+            PermissionOverwrite {
+                allow: Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY,
+                deny: Permissions::SEND_MESSAGES,
+                kind: PermissionOverwriteType::Role(guild_id.everyone_role()),
+            },
+            PermissionOverwrite {
+                allow: Permissions::VIEW_CHANNEL
+                    | Permissions::SEND_MESSAGES
+                    | Permissions::EMBED_LINKS
+                    | Permissions::ATTACH_FILES
+                    | Permissions::READ_MESSAGE_HISTORY,
+                deny: Permissions::empty(),
+                kind: PermissionOverwriteType::Member(bot_id),
+            },
+        ];
 
         let panel_ch = guild_id
             .create_channel(
@@ -1234,12 +1231,7 @@ pub async fn cmd_ticket(
 
         panel_ch
             .id
-            .send_message(
-                &ctx.http,
-                CreateMessage::new()
-                    .embed(panel_embed())
-                    .components(vec![panel_row()]),
-            )
+            .send_message(&ctx.http, build_ticket_panel_message())
             .await?;
 
         let _ = reply_embed(
@@ -1291,12 +1283,7 @@ pub async fn cmd_ticket(
             return Ok(());
         }
         ChannelId::new(pid)
-            .send_message(
-                &ctx.http,
-                CreateMessage::new()
-                    .embed(panel_embed())
-                    .components(vec![panel_row()]),
-            )
+            .send_message(&ctx.http, build_ticket_panel_message())
             .await?;
         reply_embed(
             ctx,

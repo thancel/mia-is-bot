@@ -3,7 +3,7 @@ use serenity::all::{
     CreateActionRow, CreateAttachment, CreateButton, CreateChannel, CreateCommand,
     CreateCommandOption, CreateEmbed, CreateEmbedFooter, CreateMessage, EditChannel,
     EditInteractionResponse, GetMessages, GuildId, PermissionOverwrite, PermissionOverwriteType,
-    Permissions, ReactionType, Timestamp, UserId,
+    Permissions, PremiumTier, ReactionType, Timestamp, UserId,
 };
 
 use crate::commands::{get_channel, get_subcommand};
@@ -52,7 +52,34 @@ pub fn build_control_panel() -> Vec<CreateActionRow> {
             .style(ButtonStyle::Primary),
     ]);
 
-    vec![row1, row2]
+    let row3 = CreateActionRow::Buttons(vec![
+        CreateButton::new("tv_invite")
+            .emoji(ReactionType::Unicode("📩".to_string()))
+            .style(ButtonStyle::Secondary),
+        CreateButton::new("tv_bitrate")
+            .emoji(ReactionType::Unicode("🎧".to_string()))
+            .style(ButtonStyle::Secondary),
+        CreateButton::new("tv_reset_preset")
+            .emoji(ReactionType::Unicode("♻️".to_string()))
+            .style(ButtonStyle::Secondary),
+    ]);
+
+    vec![row1, row2, row3]
+}
+
+/// Returns the maximum voice channel bitrate (in bps) allowed by a guild's boost tier.
+pub fn guild_max_bitrate(ctx: &Context, guild_id: GuildId) -> u32 {
+    let tier = ctx
+        .cache
+        .guild(guild_id)
+        .map(|g| g.premium_tier)
+        .unwrap_or(PremiumTier::Tier0);
+    match tier {
+        PremiumTier::Tier1 => 128_000,
+        PremiumTier::Tier2 => 256_000,
+        PremiumTier::Tier3 => 384_000,
+        _ => 96_000,
+    }
 }
 
 pub fn build_panel_embed() -> CreateEmbed {

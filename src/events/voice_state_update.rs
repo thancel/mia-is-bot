@@ -3,7 +3,7 @@ use serenity::all::{
     PermissionOverwriteType, Permissions, Timestamp, UserId, VoiceState,
 };
 
-use crate::commands::voice::tempvoice::TEMP_VOICE_TRIGGER_NAME;
+use crate::commands::voice::tempvoice::{guild_max_bitrate, TEMP_VOICE_TRIGGER_NAME};
 use crate::state::get_state;
 use crate::utils::embed_utils::send_log;
 
@@ -90,6 +90,33 @@ pub async fn handle(ctx: &Context, old: Option<VoiceState>, new: VoiceState) {
                     }
                 }
 
+                // Load user's saved room preset (name, user limit, bitrate) if configured
+                let owner_id_str = user_id.to_string();
+                let preset = state
+                    .db
+                    .get_guild_config(&guild_id.to_string())
+                    .await
+                    .ok()
+                    .and_then(|cfg| cfg.voice_presets.get(&owner_id_str).cloned());
+
+                let room_name = preset
+                    .as_ref()
+                    .and_then(|p| p.name.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("{display_name}'s Room"));
+                let room_limit = preset
+                    .as_ref()
+                    .and_then(|p| p.user_limit)
+                    .map(|l| l.min(99))
+                    .unwrap_or(0);
+                let max_bitrate = guild_max_bitrate(ctx, guild_id);
+                let room_bitrate = preset
+                    .as_ref()
+                    .and_then(|p| p.bitrate)
+                    .map(|b| b.clamp(8_000, max_bitrate));
+
                 // Create new temporary voice room
                 let overwrites = vec![
                     PermissionOverwrite {
@@ -109,17 +136,19 @@ pub async fn handle(ctx: &Context, old: Option<VoiceState>, new: VoiceState) {
                     },
                 ];
 
-                let mut builder = CreateChannel::new(format!("{display_name}'s Room"))
+                let mut builder = CreateChannel::new(room_name.as_str())
                     .kind(ChannelType::Voice)
                     .permissions(overwrites)
-                    .user_limit(0);
+                    .user_limit(room_limit);
+                if let Some(bps) = room_bitrate {
+                    builder = builder.bitrate(bps);
+                }
                 if let Some(pid) = parent_id {
                     builder = builder.category(pid);
                 }
 
                 match guild_id.create_channel(&ctx.http, builder).await {
                     Ok(new_channel) => {
-                        let owner_id_str = user_id.to_string();
                         let join_order = vec![owner_id_str.clone()];
 
                         let _ = state

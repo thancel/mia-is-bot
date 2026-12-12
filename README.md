@@ -6,8 +6,8 @@ A feature-rich Discord bot migrated to **Rust** using **[Serenity v0.12](https:/
 - ✨ **Dynamic Rotating Status** — Auto-rotates randomly across Streaming, Watching, Playing, Listening, and Competing statuses with live server/member stats
 - ⌨️ **Dual Command Support** — Full Slash Commands (`/`) **and** Prefix Commands (`!` by default), customizable per server via `@Mia prefix <new>` (e.g. `@Mia prefix ?`), `@Mia prefix reset`, or `/prefix`
 - 🛡️ **Moderation** — Ban (permanent & temporary), Kick, Mute, Unmute, Warn, Purge, Unban, Log Config
-- 🎙️ **Temp Voice** — Auto-create & delete private voice rooms with an interactive control panel
-- 🎫 **Tickets** — Private support tickets with modal reasons, staff accept/reject, user add/remove, and saved transcripts
+- 🎙️ **Temp Voice** — Auto-create & delete private voice rooms with an interactive 13-button control panel (visual button guide image, saved per-user room presets, DM invites, and bitrate selector)
+- 🎫 **Tickets** — Multi-category support ticket dropdown (Support, Report, Partnership, Other), staff Claim/Accept/Reject workflow, duplicate-ticket guard, and styled Discord-Dark HTML transcripts
 - 🎌 **Anime / Manga** — Search info via AniList GraphQL with interactive selection menus
 - 👋 **Welcome & Goodbye** — Custom 1280×720 image cards (pure Rust via `image` + `ab_glyph`) with embed notifications
 - 🏷️ **Auto-Role** — Automatically assign roles to new members upon joining

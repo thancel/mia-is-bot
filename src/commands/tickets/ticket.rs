@@ -1,29 +1,70 @@
 use serenity::all::{
-    ButtonStyle, ChannelId, ChannelType, CommandInteraction, CommandOptionType, Context,
-    CreateActionRow, CreateButton, CreateChannel, CreateCommand, CreateCommandOption, CreateEmbed,
-    CreateEmbedFooter, CreateMessage, PermissionOverwrite, PermissionOverwriteType, Permissions,
-    ReactionType, RoleId,
+    ChannelId, ChannelType, CommandInteraction, CommandOptionType, Context, CreateActionRow,
+    CreateChannel, CreateCommand, CreateCommandOption, CreateEmbed, CreateEmbedFooter,
+    CreateMessage, CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption,
+    PermissionOverwrite, PermissionOverwriteType, Permissions, ReactionType, RoleId,
 };
 
 use crate::commands::{get_channel, get_role, get_subcommand, get_user};
 use crate::state::get_state;
 use crate::utils::embed_utils::{edit_cmd_embed, fixed_embed, reply_cmd_embed};
 
-fn build_ticket_panel_embed() -> CreateEmbed {
+/// Returns `(emoji, display_label, channel_slug)` for a ticket category key.
+pub fn ticket_category_info(key: &str) -> (&'static str, &'static str, &'static str) {
+    match key {
+        "support" => ("🛠️", "General Support", "support"),
+        "report" => ("🚨", "Report User / Issue", "report"),
+        "partnership" => ("🤝", "Partnership / Promo", "partner"),
+        "other" => ("💬", "Other Inquiry", "other"),
+        _ => ("🎫", "General Support", "support"),
+    }
+}
+
+pub fn build_ticket_panel_embed() -> CreateEmbed {
     CreateEmbed::new()
         .color(0x5865F2)
         .title("🎫 Support Tickets")
-        .description("Click the button below to open a private ticket for support.")
+        .description(
+            "Select a **category** from the dropdown menu below to open a private support ticket.\n\n\
+            🛠️ **General Support** — Questions, server help, or technical issues\n\
+            🚨 **Report User / Issue** — Report rule breakers, scams, or bugs\n\
+            🤝 **Partnership / Promo** — Server partnerships & collaborations\n\
+            💬 **Other Inquiry** — Anything else you need staff assistance with",
+        )
         .footer(CreateEmbedFooter::new(
-            "Our support team will be with you shortly.",
+            "Our support team will claim and assist your ticket shortly.",
         ))
 }
 
-fn build_ticket_panel_row() -> CreateActionRow {
-    CreateActionRow::Buttons(vec![CreateButton::new("ticket_create")
-        .emoji(ReactionType::Unicode("📩".to_string()))
-        .label("Create Ticket")
-        .style(ButtonStyle::Primary)])
+pub fn build_ticket_panel_components() -> Vec<CreateActionRow> {
+    let options = vec![
+        CreateSelectMenuOption::new("General Support", "support")
+            .description("Questions, server help, or technical issues")
+            .emoji(ReactionType::Unicode("🛠️".to_string())),
+        CreateSelectMenuOption::new("Report User / Issue", "report")
+            .description("Report rule breakers, scams, or bugs")
+            .emoji(ReactionType::Unicode("🚨".to_string())),
+        CreateSelectMenuOption::new("Partnership / Promo", "partnership")
+            .description("Collaborations, sponsorships, or promotions")
+            .emoji(ReactionType::Unicode("🤝".to_string())),
+        CreateSelectMenuOption::new("Other Inquiry", "other")
+            .description("Anything else you need help with")
+            .emoji(ReactionType::Unicode("💬".to_string())),
+    ];
+
+    let select = CreateSelectMenu::new(
+        "ticket_category_select",
+        CreateSelectMenuKind::String { options },
+    )
+    .placeholder("🎫 Select a ticket category...");
+
+    vec![CreateActionRow::SelectMenu(select)]
+}
+
+pub fn build_ticket_panel_message() -> CreateMessage {
+    CreateMessage::new()
+        .embed(build_ticket_panel_embed())
+        .components(build_ticket_panel_components())
 }
 
 pub fn register() -> CreateCommand {
@@ -39,7 +80,7 @@ pub fn register() -> CreateCommand {
                 CreateCommandOption::new(
                     CommandOptionType::Channel,
                     "logs",
-                    "Channel to log closed tickets (Transcripts)",
+                    "Channel to log closed tickets (HTML Transcripts)",
                 )
                 .channel_types(vec![ChannelType::Text])
                 .required(false),
@@ -177,11 +218,23 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) -> anyhow::Res
             }
         };
 
-        let overwrites = vec![PermissionOverwrite {
-            allow: Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY,
-            deny: Permissions::SEND_MESSAGES,
-            kind: PermissionOverwriteType::Role(guild_id.everyone_role()),
-        }];
+        let bot_id = ctx.cache.current_user().id;
+        let overwrites = vec![
+            PermissionOverwrite {
+                allow: Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY,
+                deny: Permissions::SEND_MESSAGES,
+                kind: PermissionOverwriteType::Role(guild_id.everyone_role()),
+            },
+            PermissionOverwrite {
+                allow: Permissions::VIEW_CHANNEL
+                    | Permissions::SEND_MESSAGES
+                    | Permissions::EMBED_LINKS
+                    | Permissions::ATTACH_FILES
+                    | Permissions::READ_MESSAGE_HISTORY,
+                deny: Permissions::empty(),
+                kind: PermissionOverwriteType::Member(bot_id),
+            },
+        ];
 
         let panel_ch = match guild_id
             .create_channel(
@@ -222,12 +275,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) -> anyhow::Res
 
         if let Err(err) = panel_ch
             .id
-            .send_message(
-                &ctx.http,
-                CreateMessage::new()
-                    .embed(build_ticket_panel_embed())
-                    .components(vec![build_ticket_panel_row()]),
-            )
+            .send_message(&ctx.http, build_ticket_panel_message())
             .await
         {
             edit_cmd_embed(
@@ -261,7 +309,6 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) -> anyhow::Res
                 ),
             ]);
 
-        // Interaction channel might have been deleted if run inside old panel channel
         let _ = edit_cmd_embed(ctx, interaction, summary_embed).await;
         return Ok(());
     }
@@ -318,12 +365,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) -> anyhow::Res
         };
 
         match panel_cid
-            .send_message(
-                &ctx.http,
-                CreateMessage::new()
-                    .embed(build_ticket_panel_embed())
-                    .components(vec![build_ticket_panel_row()]),
-            )
+            .send_message(&ctx.http, build_ticket_panel_message())
             .await
         {
             Ok(_) => {
