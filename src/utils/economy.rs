@@ -19,7 +19,9 @@ pub const BASE_DAILY_INTEREST_PCT: f64 = 6.0;
 pub const STREAK_INTEREST_STEP_PCT: f64 = 1.5;
 pub const MAX_DAILY_INTEREST_PCT: f64 = 9.5;
 
-pub const PAY_TAX_PCT: f64 = 2.0;
+pub const PAY_TAX_MAX_PCT: f64 = 12.5;
+pub const PAY_TAX_STEP_ABOVE_10M_PCT: f64 = 0.1;
+pub const WORK_TAX_PCT: f64 = 1.5;
 
 pub const DAILY_BASE_REWARD: i64 = 50_000;
 pub const DAILY_STREAK_STEP: i64 = 10_000;
@@ -174,6 +176,39 @@ pub fn calculate_deposit_tax(amount: i64) -> (f64, i64, i64) {
     let tax = ((amount as f64) * (rate_pct / 100.0)).round() as i64;
     let net = amount.saturating_sub(tax);
     (rate_pct, tax, net)
+}
+
+/// Progressive transfer (`/pay` / `!tf`) tax rate (%):
+/// - `< Rp 1.000.000` -> `1.0%`
+/// - `Rp 1.000.000 .. < Rp 5.000.000` -> `2.0%`
+/// - `Rp 5.000.000 .. < Rp 10.000.000` -> `2.5%`
+/// - `>= Rp 10.000.000` -> `3.0%` + `0.1%` per full `Rp 1.000.000` above 10jt, capped at `12.5%`
+pub fn pay_tax_rate_pct(amount: i64) -> f64 {
+    if amount < 1_000_000 {
+        1.0
+    } else if amount < 5_000_000 {
+        2.0
+    } else if amount < 10_000_000 {
+        2.5
+    } else {
+        let extra_millions = ((amount - 10_000_000) / 1_000_000) as f64;
+        (3.0 + PAY_TAX_STEP_ABOVE_10M_PCT * extra_millions).min(PAY_TAX_MAX_PCT)
+    }
+}
+
+/// Returns `(tax_rate_pct, tax_amount, net_received)` for `/pay` transfers.
+pub fn calculate_pay_tax(amount: i64) -> (f64, i64, i64) {
+    let rate_pct = pay_tax_rate_pct(amount);
+    let tax = ((amount as f64) * (rate_pct / 100.0)).round() as i64;
+    let net = amount.saturating_sub(tax);
+    (rate_pct, tax, net)
+}
+
+/// Returns `(tax_amount, net_earned)` for `/work` income (`1.5%` tax into Kas Bank Negara).
+pub fn calculate_work_tax(gross_earned: i64) -> (i64, i64) {
+    let tax = ((gross_earned as f64) * (WORK_TAX_PCT / 100.0)).round() as i64;
+    let net = gross_earned.saturating_sub(tax);
+    (tax, net)
 }
 
 /// Number of completed unbroken 24-hour saving streak days in the bank.

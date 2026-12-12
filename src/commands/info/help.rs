@@ -54,7 +54,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) -> anyhow::Res
                     format!("`/daily` • `/weekly` • `/work` • `/beg` — Klaim & kerja dapat Rupiah (+chat pasif)"),
                     format!("`/deposit <nominal>` / `{prefix}dep` — Setor Bank (min 25k, pajak 5%-10%, bunga 6%-9.5%/hari)"),
                     format!("`/withdraw <nominal>` / `{prefix}wd` — Tarik dari Bank (0% pajak, reset streak)"),
-                    format!("`/pay <@user> <nominal>` / `{prefix}pay` — Transfer (pajak 2% ke Bank Negara)"),
+                    format!("`/pay <@user> <nominal>` / `{prefix}pay` — Transfer (pajak 1%-12.5% ke Bank Negara)"),
                     format!("`/rob <@user>` / `{prefix}rob` — Rampok Dompet member (Bank aman)"),
                     format!("`/leaderboard` / `{prefix}lb` • `/pajak` / `{prefix}pajak` — Top Sultan & Kas Bank Negara"),
                 ]

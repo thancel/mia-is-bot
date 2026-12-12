@@ -17,15 +17,15 @@ use serenity::all::{
 use crate::commands::{get_guild_meta, get_str, get_user};
 use crate::state::get_state;
 use crate::utils::economy::{
-    accrue_bank_interest, bank_streak_days, calculate_deposit_tax, calculate_rob_fine,
-    daily_interest_rate_pct, format_cooldown, format_rupiah, hourly_interest_rate_decimal,
-    parse_rupiah, roll_beg, roll_rob, roll_work, BASE_DAILY_INTEREST_PCT, BASE_DEPOSIT_TAX_PCT,
-    BEG_COOLDOWN_MS, DAILY_BASE_REWARD, DAILY_COOLDOWN_MS, DAILY_DAY7_BONUS,
-    DAILY_STREAK_GRACE_MS, DAILY_STREAK_MAX_DAYS, DAILY_STREAK_STEP, MAX_DAILY_INTEREST_PCT,
-    MAX_DEPOSIT_TAX_PCT, MIN_DEPOSIT, PAY_TAX_PCT, ROB_COOLDOWN_MS, ROB_FAIL_BALANCE_PCT,
-    ROB_FAIL_BASE_FINE, ROB_FAIL_TAX_PCT, ROB_MIN_ROBBER_BALANCE, ROB_MIN_TARGET_CASH,
-    STREAK_INTEREST_STEP_PCT, TAX_STEP_PER_MILLION_PCT, WEEKLY_COOLDOWN_MS, WEEKLY_REWARD,
-    WORK_COOLDOWN_MS,
+    accrue_bank_interest, bank_streak_days, calculate_deposit_tax, calculate_pay_tax,
+    calculate_rob_fine, calculate_work_tax, daily_interest_rate_pct, format_cooldown,
+    format_rupiah, hourly_interest_rate_decimal, parse_rupiah, roll_beg, roll_rob, roll_work,
+    BASE_DAILY_INTEREST_PCT, BASE_DEPOSIT_TAX_PCT, BEG_COOLDOWN_MS, DAILY_BASE_REWARD,
+    DAILY_COOLDOWN_MS, DAILY_DAY7_BONUS, DAILY_STREAK_GRACE_MS, DAILY_STREAK_MAX_DAYS,
+    DAILY_STREAK_STEP, MAX_DAILY_INTEREST_PCT, MAX_DEPOSIT_TAX_PCT, MIN_DEPOSIT, PAY_TAX_MAX_PCT,
+    PAY_TAX_STEP_ABOVE_10M_PCT, ROB_COOLDOWN_MS, ROB_FAIL_BALANCE_PCT, ROB_FAIL_BASE_FINE,
+    ROB_FAIL_TAX_PCT, ROB_MIN_ROBBER_BALANCE, ROB_MIN_TARGET_CASH, STREAK_INTEREST_STEP_PCT,
+    TAX_STEP_PER_MILLION_PCT, WEEKLY_COOLDOWN_MS, WEEKLY_REWARD, WORK_COOLDOWN_MS, WORK_TAX_PCT,
 };
 use crate::utils::embed_utils::{fixed_embed, random_color, reply_cmd_embed};
 
@@ -53,7 +53,8 @@ pub fn register_weekly() -> CreateCommand {
 }
 
 pub fn register_work() -> CreateCommand {
-    CreateCommand::new("work").description("💼 Kerja paruh waktu untuk dapat Rupiah (cooldown 1 jam)")
+    CreateCommand::new("work")
+        .description("💼 Kerja paruh waktu dapat Rupiah (cooldown 1 jam, pajak penghasilan 1.5%)")
 }
 
 pub fn register_beg() -> CreateCommand {
@@ -88,7 +89,7 @@ pub fn register_withdraw() -> CreateCommand {
 
 pub fn register_pay() -> CreateCommand {
     CreateCommand::new("pay")
-        .description("🤝 Transfer Rupiah ke member lain (pajak admin 2% ke Bank Negara)")
+        .description("🤝 Transfer Rupiah ke member lain (pajak progresif 1%-12.5% ke Bank Negara)")
         .add_option(
             CreateCommandOption::new(CommandOptionType::User, "user", "Penerima transfer")
                 .required(true),
@@ -544,16 +545,23 @@ pub async fn exec_work(
         ));
     }
 
-    let (job, action, earned) = roll_work();
+    let (job, action, gross_earned) = roll_work();
+    let (tax, net_earned) = calculate_work_tax(gross_earned);
 
     let mut new_cash = 0_i64;
     state
         .db
         .update_guild_config(&guild_key, |c| {
             let acc = c.economy_accounts.entry(uid.clone()).or_default();
-            acc.cash = acc.cash.saturating_add(earned);
+            acc.cash = acc.cash.saturating_add(net_earned);
             acc.last_work = now_ms;
             new_cash = acc.cash;
+
+            if tax > 0 {
+                c.state_bank = c.state_bank.saturating_add(tax);
+                c.state_bank_total_collected = c.state_bank_total_collected.saturating_add(tax);
+                c.state_bank_tx_count = c.state_bank_tx_count.saturating_add(1);
+            }
         })
         .await?;
 
@@ -561,8 +569,13 @@ pub async fn exec_work(
         .color(0x2ECC71)
         .title(format!("💼 Kerja Selesai — {job}"))
         .description(format!(
-            "Kamu bekerja {action} dan mendapatkan bayaran **+{}**!",
-            format_rupiah(earned)
+            "Kamu bekerja {action}!\n\n\
+             • Gaji kotor: **{}**\n\
+             • Pajak penghasilan (**{WORK_TAX_PCT:.1}%** → Bank Negara): **-{}**\n\
+             • Masuk ke Dompet: **+{}**",
+            format_rupiah(gross_earned),
+            format_rupiah(tax),
+            format_rupiah(net_earned)
         ))
         .fields([("💵 Saldo Dompet", format!("**{}**", format_rupiah(new_cash)), true)])
         .footer(CreateEmbedFooter::new("Cooldown kerja: 1 jam"))
@@ -940,8 +953,7 @@ pub async fn exec_pay(
         ));
     }
 
-    let tax = ((amount as f64) * (PAY_TAX_PCT / 100.0)).round() as i64;
-    let net_received = amount.saturating_sub(tax);
+    let (tax_rate_pct, tax, net_received) = calculate_pay_tax(amount);
 
     let mut sender_cash_after = 0_i64;
     let mut target_cash_after = 0_i64;
@@ -972,7 +984,7 @@ pub async fn exec_pay(
         .title("🤝 Transfer Rupiah Berhasil!")
         .description(format!(
             "<@{}> mengirim **{}** ke <@{}>!\n\n\
-             • Pajak admin (**{PAY_TAX_PCT:.0}%** → Bank Negara): **-{}**\n\
+             • Pajak transfer (**{tax_rate_pct:.1}%** → Bank Negara): **-{}**\n\
              • Diterima <@{}>: **+{}**",
             sender.id,
             format_rupiah(amount),
@@ -1302,13 +1314,13 @@ pub async fn exec_pajak(ctx: &Context, guild_id: GuildId) -> anyhow::Result<Crea
     let h3 = hourly_interest_rate_decimal(9.5) * 100.0;
 
     let tax_schema = format!(
-        "• Minimal deposit Bank: **{}**\n\
-         • Deposit `< Rp 1.000.000`: **{BASE_DEPOSIT_TAX_PCT:.2}%**\n\
-         • Tiap kelipatan `Rp 1.000.000`: **+{TAX_STEP_PER_MILLION_PCT:.2}%**\n\
-         • Batas maksimal pajak: **{MAX_DEPOSIT_TAX_PCT:.2}%** *(mulai Rp 100.000.000)*\n\
-         • Contoh: `500rb` = **5.00%** • `1jt` = **5.05%** • `10jt` = **5.50%** • `50jt` = **7.50%** • `100jt+` = **10.00%**\n\
-         • Pajak transfer (`/pay`): **{PAY_TAX_PCT:.0}%** • Penarikan (`/withdraw`): **0%**\n\
-         • Denda gagal `/rob`: **{} + {ROB_FAIL_BALANCE_PCT:.0}%** total saldo (**{ROB_FAIL_TAX_PCT:.1}%** → Bank Negara)",
+        "**🏦 Deposit Bank** *(min {})*:\n\
+         • `< 1jt`: **{BASE_DEPOSIT_TAX_PCT:.2}%** • `+{TAX_STEP_PER_MILLION_PCT:.2}%`/1jt • Max **{MAX_DEPOSIT_TAX_PCT:.2}%** *(100jt+)*\n\
+         **🤝 Transfer (`/pay` / `!tf`)**:\n\
+         • `< 1jt`: **1.0%** • `1jt–<5jt`: **2.0%** • `5jt–<10jt`: **2.5%**\n\
+         • `10jt+`: **3.0%** `+{PAY_TAX_STEP_ABOVE_10M_PCT:.1}%`/1jt diatas 10jt • Max **{PAY_TAX_MAX_PCT:.1}%** *(105jt+)*\n\
+         **💼 Kerja (`/work`)**: **{WORK_TAX_PCT:.1}%** • **💸 Tarik (`/wd`)**: **0%**\n\
+         **🦹 Denda Gagal `/rob`**: **{} + {ROB_FAIL_BALANCE_PCT:.0}%** saldo (**{ROB_FAIL_TAX_PCT:.1}%** → Bank Negara)",
         format_rupiah(MIN_DEPOSIT),
         format_rupiah(ROB_FAIL_BASE_FINE)
     );
@@ -1324,7 +1336,7 @@ pub async fn exec_pajak(ctx: &Context, guild_id: GuildId) -> anyhow::Result<Crea
     let mut embed = CreateEmbed::new()
         .color(0x5865F2)
         .title(format!("🏛️ Bank Negara & Info Pajak — {guild_name}"))
-        .description("Seluruh pajak deposit, pajak transfer, dan sebagian denda rampok masuk ke **Kas Bank Negara**.")
+        .description("Seluruh pajak deposit, transfer, kerja, dan pajak denda rampok masuk ke **Kas Bank Negara**.")
         .fields([
             (
                 "🏦 Kas Bank Negara",
