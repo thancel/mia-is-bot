@@ -42,6 +42,7 @@ pub const BEG_MIN_REWARD: i64 = 1_000;
 pub const BEG_MAX_REWARD: i64 = 5_000;
 
 pub const ROB_COOLDOWN_MS: i64 = 2 * 3_600_000;
+pub const ROB_JAIL_DURATION_MS: i64 = 30 * 60_000;
 pub const ROB_MIN_ROBBER_BALANCE: i64 = 15_000;
 pub const ROB_MIN_TARGET_CASH: i64 = 10_000;
 pub const ROB_MAX_STEAL: i64 = 250_000;
@@ -295,6 +296,15 @@ pub fn accrue_bank_interest(account: &mut EconomyAccount, now_ms: i64) -> (i64, 
     account.last_interest_at = Some(last_at + (elapsed_hours as i64) * HOUR_MS);
 
     (total_earned, hours_to_process)
+}
+
+/// Returns remaining jail time in milliseconds if the account is currently jailed.
+pub fn jail_remaining_ms(account: &EconomyAccount, now_ms: i64) -> Option<i64> {
+    if account.jail_until > now_ms {
+        Some(account.jail_until - now_ms)
+    } else {
+        None
+    }
 }
 
 /// Format remaining cooldown milliseconds into Indonesian readable form (e.g. `23j 15m 40d`).

@@ -35,7 +35,7 @@ pub async fn cmd_balance(
         }
     };
 
-    let embed = exec_balance(ctx, guild_id, &target_user).await?;
+    let embed = exec_balance(ctx, guild_id, &msg.author, &target_user).await?;
     reply_embed(ctx, msg, embed).await?;
     Ok(())
 }
@@ -195,7 +195,7 @@ pub async fn cmd_leaderboard(
 }
 
 pub async fn cmd_pajak(ctx: &Context, msg: &Message, guild_id: GuildId) -> anyhow::Result<()> {
-    let embed = exec_pajak(ctx, guild_id).await?;
+    let embed = exec_pajak(ctx, guild_id, &msg.author).await?;
     reply_embed(ctx, msg, embed).await?;
     Ok(())
 }

@@ -3,11 +3,12 @@
 
 use std::time::{Duration, Instant};
 
+use chrono::Utc;
 use serenity::all::{Context, CreateEmbed, CreateMessage, GuildId, Message, Timestamp, UserId};
 
 use crate::commands::prefix;
 use crate::state::{get_state, BotState};
-use crate::utils::economy::{roll_chat_income, CHAT_COOLDOWN_SECS};
+use crate::utils::economy::{jail_remaining_ms, roll_chat_income, CHAT_COOLDOWN_SECS};
 use crate::utils::embed_utils::random_color;
 
 pub async fn handle(ctx: &Context, msg: Message) {
@@ -118,11 +119,14 @@ async fn maybe_award_chat_income(state: &BotState, guild_id: GuildId, user_id: U
 
     let reward = roll_chat_income();
     let uid = user_id.to_string();
+    let now_ms = Utc::now().timestamp_millis();
     let _ = state
         .db
         .update_guild_config(&guild_id.to_string(), |c| {
             let acc = c.economy_accounts.entry(uid.clone()).or_default();
-            acc.cash = acc.cash.saturating_add(reward);
+            if jail_remaining_ms(acc, now_ms).is_none() {
+                acc.cash = acc.cash.saturating_add(reward);
+            }
         })
         .await;
 }

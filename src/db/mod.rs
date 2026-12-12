@@ -62,6 +62,8 @@ pub struct EconomyAccount {
     pub last_work: i64,
     pub last_beg: i64,
     pub last_rob: i64,
+    /// Timestamp (ms) until which the user is jailed after a failed `/rob`
+    pub jail_until: i64,
     /// Timestamp (ms) when the current unbroken bank deposit streak began
     pub bank_streak_since: Option<i64>,
     /// Timestamp (ms) of the last hourly bank interest accrual

@@ -15,16 +15,18 @@ use serenity::all::{
 };
 
 use crate::commands::{get_guild_meta, get_str, get_user};
+use crate::db::GuildConfig;
 use crate::state::get_state;
 use crate::utils::economy::{
     accrue_bank_interest, bank_streak_days, calculate_deposit_tax, calculate_pay_tax,
     calculate_rob_fine, calculate_work_tax, daily_interest_rate_pct, format_cooldown,
-    format_rupiah, hourly_interest_rate_decimal, parse_rupiah, roll_beg, roll_rob, roll_work,
-    BASE_DAILY_INTEREST_PCT, BASE_DEPOSIT_TAX_PCT, BEG_COOLDOWN_MS, DAILY_BASE_REWARD,
-    DAILY_COOLDOWN_MS, DAILY_DAY7_BONUS, DAILY_STREAK_GRACE_MS, DAILY_STREAK_MAX_DAYS,
-    DAILY_STREAK_STEP, MAX_DAILY_INTEREST_PCT, MAX_DEPOSIT_TAX_PCT, MIN_DEPOSIT, PAY_TAX_MAX_PCT,
-    PAY_TAX_STEP_ABOVE_10M_PCT, ROB_COOLDOWN_MS, ROB_FAIL_BALANCE_PCT, ROB_FAIL_BASE_FINE,
-    ROB_FAIL_TAX_PCT, ROB_MIN_ROBBER_BALANCE, ROB_MIN_TARGET_CASH, STREAK_INTEREST_STEP_PCT,
+    format_rupiah, hourly_interest_rate_decimal, jail_remaining_ms, parse_rupiah, roll_beg,
+    roll_rob, roll_work, BASE_DAILY_INTEREST_PCT, BASE_DEPOSIT_TAX_PCT, BEG_COOLDOWN_MS,
+    DAILY_BASE_REWARD, DAILY_COOLDOWN_MS, DAILY_DAY7_BONUS, DAILY_STREAK_GRACE_MS,
+    DAILY_STREAK_MAX_DAYS, DAILY_STREAK_STEP, MAX_DAILY_INTEREST_PCT, MAX_DEPOSIT_TAX_PCT,
+    MIN_DEPOSIT, PAY_TAX_MAX_PCT, PAY_TAX_STEP_ABOVE_10M_PCT, ROB_COOLDOWN_MS,
+    ROB_FAIL_BALANCE_PCT, ROB_FAIL_BASE_FINE, ROB_FAIL_TAX_PCT, ROB_JAIL_DURATION_MS,
+    ROB_MIN_ROBBER_BALANCE, ROB_MIN_TARGET_CASH, STREAK_INTEREST_STEP_PCT,
     TAX_STEP_PER_MILLION_PCT, WEEKLY_COOLDOWN_MS, WEEKLY_REWARD, WORK_COOLDOWN_MS, WORK_TAX_PCT,
 };
 use crate::utils::embed_utils::{fixed_embed, random_color, reply_cmd_embed};
@@ -106,7 +108,7 @@ pub fn register_pay() -> CreateCommand {
 
 pub fn register_rob() -> CreateCommand {
     CreateCommand::new("rob")
-        .description("🦹 Rampok Dompet member lain (min saldo 15k; gagal denda 15k + 8% saldo)")
+        .description("🦹 Rampok Dompet member (min saldo 15k; gagal denda 15k+8% & penjara 30m)")
         .add_option(
             CreateCommandOption::new(CommandOptionType::User, "user", "Target rampok")
                 .required(true),
@@ -151,7 +153,7 @@ pub async fn run_balance(ctx: &Context, interaction: &CommandInteraction) -> any
     let target = get_user(&opts, "user")
         .map(|(u, _)| u)
         .unwrap_or(&interaction.user);
-    let embed = exec_balance(ctx, guild_id, target).await?;
+    let embed = exec_balance(ctx, guild_id, &interaction.user, target).await?;
     reply_cmd_embed(ctx, interaction, embed, false).await?;
     Ok(())
 }
@@ -271,18 +273,50 @@ pub async fn run_pajak(ctx: &Context, interaction: &CommandInteraction) -> anyho
     let Some(guild_id) = guild_only_guard(ctx, interaction).await? else {
         return Ok(());
     };
-    let embed = exec_pajak(ctx, guild_id).await?;
+    let embed = exec_pajak(ctx, guild_id, &interaction.user).await?;
     reply_cmd_embed(ctx, interaction, embed, false).await?;
     Ok(())
 }
 
 // ── Shared Economy Core Logic (Used by Both Slash & Prefix Commands) ─────────
 
+/// Returns a jail-block embed if `user_id` is currently serving a 30-minute jail sentence.
+fn check_jail(cfg: &GuildConfig, user_id: &str, now_ms: i64) -> Option<CreateEmbed> {
+    let acc = cfg.economy_accounts.get(user_id)?;
+    let remaining = jail_remaining_ms(acc, now_ms)?;
+    let release_ts = acc.jail_until / 1000;
+    Some(
+        CreateEmbed::new()
+            .color(0xED4245)
+            .title("🚔 Kamu Sedang di Penjara!")
+            .description(format!(
+                "Kamu tertangkap saat merampok dan tidak bisa menggunakan command ekonomi selama **30 menit**.\n\n\
+                 • Sisa hukuman: **{}**\n\
+                 • Bebas: <t:{release_ts}:R>",
+                format_cooldown(remaining)
+            ))
+            .footer(CreateEmbedFooter::new("Tunggu hingga masa tahanan selesai"))
+            .timestamp(Timestamp::now()),
+    )
+}
+
 pub async fn exec_balance(
     ctx: &Context,
     guild_id: GuildId,
+    requester: &User,
     target: &User,
 ) -> anyhow::Result<CreateEmbed> {
+    let state = get_state(ctx).await;
+    let guild_key = guild_id.to_string();
+    let req_uid = requester.id.to_string();
+    let uid = target.id.to_string();
+    let now_ms = Utc::now().timestamp_millis();
+
+    let mut cfg = state.db.get_guild_config(&guild_key).await?;
+    if let Some(jail_embed) = check_jail(&cfg, &req_uid, now_ms) {
+        return Ok(jail_embed);
+    }
+
     if target.bot {
         return Ok(fixed_embed(
             0xED4245,
@@ -290,15 +324,9 @@ pub async fn exec_balance(
         ));
     }
 
-    let state = get_state(ctx).await;
-    let guild_key = guild_id.to_string();
-    let uid = target.id.to_string();
-    let now_ms = Utc::now().timestamp_millis();
-
     let mut accrued_gain = 0_i64;
     let mut accrued_hours = 0_u64;
 
-    let mut cfg = state.db.get_guild_config(&guild_key).await?;
     let mut needs_save = false;
     if let Some(acc) = cfg.economy_accounts.get_mut(&uid) {
         let (gain, hours) = accrue_bank_interest(acc, now_ms);
@@ -357,6 +385,13 @@ pub async fn exec_balance(
     };
 
     let mut desc = format!("Ringkasan keuangan **{}** di server ini.", target.name);
+    if let Some(rem) = jail_remaining_ms(&acc, now_ms) {
+        let release_ts = acc.jail_until / 1000;
+        desc.push_str(&format!(
+            "\n\n🚔 **Sedang di Penjara** — sisa **{}** (bebas <t:{release_ts}:R>).",
+            format_cooldown(rem)
+        ));
+    }
     if accrued_gain > 0 {
         desc.push_str(&format!(
             "\n\n✨ **Bunga Bank Cair!** Kamu baru saja menerima **+{}** dari **{accrued_hours} jam** penyimpanan.",
@@ -396,6 +431,9 @@ pub async fn exec_daily(
     let now_ms = Utc::now().timestamp_millis();
 
     let cfg = state.db.get_guild_config(&guild_key).await?;
+    if let Some(jail_embed) = check_jail(&cfg, &uid, now_ms) {
+        return Ok(jail_embed);
+    }
     let existing = cfg.economy_accounts.get(&uid).cloned().unwrap_or_default();
 
     let elapsed = now_ms.saturating_sub(existing.last_daily);
@@ -480,6 +518,9 @@ pub async fn exec_weekly(
     let now_ms = Utc::now().timestamp_millis();
 
     let cfg = state.db.get_guild_config(&guild_key).await?;
+    if let Some(jail_embed) = check_jail(&cfg, &uid, now_ms) {
+        return Ok(jail_embed);
+    }
     let existing = cfg.economy_accounts.get(&uid).cloned().unwrap_or_default();
 
     let elapsed = now_ms.saturating_sub(existing.last_weekly);
@@ -531,6 +572,9 @@ pub async fn exec_work(
     let now_ms = Utc::now().timestamp_millis();
 
     let cfg = state.db.get_guild_config(&guild_key).await?;
+    if let Some(jail_embed) = check_jail(&cfg, &uid, now_ms) {
+        return Ok(jail_embed);
+    }
     let existing = cfg.economy_accounts.get(&uid).cloned().unwrap_or_default();
 
     let elapsed = now_ms.saturating_sub(existing.last_work);
@@ -595,6 +639,9 @@ pub async fn exec_beg(
     let now_ms = Utc::now().timestamp_millis();
 
     let cfg = state.db.get_guild_config(&guild_key).await?;
+    if let Some(jail_embed) = check_jail(&cfg, &uid, now_ms) {
+        return Ok(jail_embed);
+    }
     let existing = cfg.economy_accounts.get(&uid).cloned().unwrap_or_default();
 
     let elapsed = now_ms.saturating_sub(existing.last_beg);
@@ -657,6 +704,9 @@ pub async fn exec_deposit(
     let now_ms = Utc::now().timestamp_millis();
 
     let cfg = state.db.get_guild_config(&guild_key).await?;
+    if let Some(jail_embed) = check_jail(&cfg, &uid, now_ms) {
+        return Ok(jail_embed);
+    }
     let existing = cfg.economy_accounts.get(&uid).cloned().unwrap_or_default();
 
     if existing.cash <= 0 {
@@ -801,6 +851,9 @@ pub async fn exec_withdraw(
 
     // First read and simulate accrual so `withdraw all` includes pending interest
     let cfg = state.db.get_guild_config(&guild_key).await?;
+    if let Some(jail_embed) = check_jail(&cfg, &uid, now_ms) {
+        return Ok(jail_embed);
+    }
     let mut preview = cfg.economy_accounts.get(&uid).cloned().unwrap_or_default();
     let _ = accrue_bank_interest(&mut preview, now_ms);
 
@@ -896,6 +949,16 @@ pub async fn exec_pay(
     target: &User,
     raw_amount: &str,
 ) -> anyhow::Result<CreateEmbed> {
+    let state = get_state(ctx).await;
+    let guild_key = guild_id.to_string();
+    let sender_uid = sender.id.to_string();
+    let target_uid = target.id.to_string();
+    let now_ms = Utc::now().timestamp_millis();
+
+    let cfg = state.db.get_guild_config(&guild_key).await?;
+    if let Some(jail_embed) = check_jail(&cfg, &sender_uid, now_ms) {
+        return Ok(jail_embed);
+    }
     if target.id == sender.id {
         return Ok(fixed_embed(
             0xED4245,
@@ -908,13 +971,6 @@ pub async fn exec_pay(
             "❌ Kamu tidak bisa transfer Rupiah ke bot.",
         ));
     }
-
-    let state = get_state(ctx).await;
-    let guild_key = guild_id.to_string();
-    let sender_uid = sender.id.to_string();
-    let target_uid = target.id.to_string();
-
-    let cfg = state.db.get_guild_config(&guild_key).await?;
     let sender_acc = cfg
         .economy_accounts
         .get(&sender_uid)
@@ -1016,6 +1072,16 @@ pub async fn exec_rob(
     robber: &User,
     target: &User,
 ) -> anyhow::Result<CreateEmbed> {
+    let state = get_state(ctx).await;
+    let guild_key = guild_id.to_string();
+    let robber_uid = robber.id.to_string();
+    let target_uid = target.id.to_string();
+    let now_ms = Utc::now().timestamp_millis();
+
+    let cfg = state.db.get_guild_config(&guild_key).await?;
+    if let Some(jail_embed) = check_jail(&cfg, &robber_uid, now_ms) {
+        return Ok(jail_embed);
+    }
     if target.id == robber.id {
         return Ok(fixed_embed(
             0xED4245,
@@ -1028,14 +1094,6 @@ pub async fn exec_rob(
             "❌ Kamu tidak bisa merampok bot.",
         ));
     }
-
-    let state = get_state(ctx).await;
-    let guild_key = guild_id.to_string();
-    let robber_uid = robber.id.to_string();
-    let target_uid = target.id.to_string();
-    let now_ms = Utc::now().timestamp_millis();
-
-    let cfg = state.db.get_guild_config(&guild_key).await?;
     let mut robber_acc = cfg
         .economy_accounts
         .get(&robber_uid)
@@ -1092,6 +1150,7 @@ pub async fn exec_rob(
     let mut pct_fine_part = 0_i64;
     let mut victim_comp = 0_i64;
     let mut state_fine = 0_i64;
+    let jail_until = now_ms.saturating_add(ROB_JAIL_DURATION_MS);
 
     state
         .db
@@ -1132,6 +1191,7 @@ pub async fn exec_rob(
                         }
 
                         r_acc.last_rob = now_ms;
+                        r_acc.jail_until = jail_until;
                         robber_cash_after = r_acc.cash;
                         robber_bank_after = r_acc.bank;
                         (f, pct_p, st_s, vic_s)
@@ -1172,35 +1232,41 @@ pub async fn exec_rob(
             )])
             .footer(CreateEmbedFooter::new("Cooldown rampok: 2 jam"))
             .timestamp(Timestamp::now()),
-        None => CreateEmbed::new()
-            .color(0xED4245)
-            .title("🚨 Tertangkap Basah!")
-            .description(format!(
-                "Aksi rampokmu terhadap <@{}> gagal total!\n\n\
-                 • Denda total (**{} + {ROB_FAIL_BALANCE_PCT:.0}%** saldo `+{}`): **-{}**\n\
-                 • Masuk Kas Bank Negara (**{ROB_FAIL_TAX_PCT:.1}%** dari denda): **{}**\n\
-                 • Ganti rugi ke korban (**97.5%** dari denda): **{}**",
-                target.id,
-                format_rupiah(ROB_FAIL_BASE_FINE),
-                format_rupiah(pct_fine_part),
-                format_rupiah(actual_fine),
-                format_rupiah(state_fine),
-                format_rupiah(victim_comp)
-            ))
-            .fields([
-                (
-                    "💵 Sisa Dompet",
-                    format!("**{}**", format_rupiah(robber_cash_after)),
-                    true,
-                ),
-                (
-                    "🏦 Sisa Bank",
-                    format!("**{}**", format_rupiah(robber_bank_after)),
-                    true,
-                ),
-            ])
-            .footer(CreateEmbedFooter::new("Cooldown rampok: 2 jam"))
-            .timestamp(Timestamp::now()),
+        None => {
+            let release_ts = jail_until / 1000;
+            CreateEmbed::new()
+                .color(0xED4245)
+                .title("🚨 Tertangkap Basah & Dipenjara!")
+                .description(format!(
+                    "Aksi rampokmu terhadap <@{}> gagal total!\n\n\
+                     • Denda total (**{} + {ROB_FAIL_BALANCE_PCT:.0}%** saldo `+{}`): **-{}**\n\
+                     • Masuk Kas Bank Negara (**{ROB_FAIL_TAX_PCT:.1}%** dari denda): **{}**\n\
+                     • Ganti rugi ke korban (**97.5%** dari denda): **{}**\n\
+                     • 🚔 **Hukuman Penjara:** Tidak bisa pakai command ekonomi selama **30 menit** (bebas <t:{release_ts}:R>).",
+                    target.id,
+                    format_rupiah(ROB_FAIL_BASE_FINE),
+                    format_rupiah(pct_fine_part),
+                    format_rupiah(actual_fine),
+                    format_rupiah(state_fine),
+                    format_rupiah(victim_comp)
+                ))
+                .fields([
+                    (
+                        "💵 Sisa Dompet",
+                        format!("**{}**", format_rupiah(robber_cash_after)),
+                        true,
+                    ),
+                    (
+                        "🏦 Sisa Bank",
+                        format!("**{}**", format_rupiah(robber_bank_after)),
+                        true,
+                    ),
+                ])
+                .footer(CreateEmbedFooter::new(
+                    "Penjara: 30 menit • Cooldown rampok: 2 jam",
+                ))
+                .timestamp(Timestamp::now())
+        }
     };
 
     Ok(embed)
@@ -1217,6 +1283,10 @@ pub async fn exec_leaderboard(
 
     // Accrue pending hourly bank interest across all guild accounts so rankings are accurate
     let mut cfg = state.db.get_guild_config(&guild_key).await?;
+    let req_uid = requester.id.to_string();
+    if let Some(jail_embed) = check_jail(&cfg, &req_uid, now_ms) {
+        return Ok(jail_embed);
+    }
     let mut any_changed = false;
     for acc in cfg.economy_accounts.values_mut() {
         let (gain, hours) = accrue_bank_interest(acc, now_ms);
@@ -1268,7 +1338,6 @@ pub async fn exec_leaderboard(
             .join("\n")
     };
 
-    let req_uid = requester.id.to_string();
     let footer_text = ranked
         .iter()
         .position(|(uid, _, _, _)| uid == &req_uid)
@@ -1302,10 +1371,18 @@ pub async fn exec_leaderboard(
     Ok(embed)
 }
 
-pub async fn exec_pajak(ctx: &Context, guild_id: GuildId) -> anyhow::Result<CreateEmbed> {
+pub async fn exec_pajak(
+    ctx: &Context,
+    guild_id: GuildId,
+    requester: &User,
+) -> anyhow::Result<CreateEmbed> {
     let state = get_state(ctx).await;
     let guild_key = guild_id.to_string();
+    let now_ms = Utc::now().timestamp_millis();
     let cfg = state.db.get_guild_config(&guild_key).await?;
+    if let Some(jail_embed) = check_jail(&cfg, &requester.id.to_string(), now_ms) {
+        return Ok(jail_embed);
+    }
     let (guild_name, guild_icon, _) = get_guild_meta(ctx, guild_id).await;
 
     let h0 = hourly_interest_rate_decimal(6.0) * 100.0;
@@ -1320,7 +1397,7 @@ pub async fn exec_pajak(ctx: &Context, guild_id: GuildId) -> anyhow::Result<Crea
          • `< 1jt`: **1.0%** • `1jt–<5jt`: **2.0%** • `5jt–<10jt`: **2.5%**\n\
          • `10jt+`: **3.0%** `+{PAY_TAX_STEP_ABOVE_10M_PCT:.1}%`/1jt diatas 10jt • Max **{PAY_TAX_MAX_PCT:.1}%** *(105jt+)*\n\
          **💼 Kerja (`/work`)**: **{WORK_TAX_PCT:.1}%** • **💸 Tarik (`/wd`)**: **0%**\n\
-         **🦹 Denda Gagal `/rob`**: **{} + {ROB_FAIL_BALANCE_PCT:.0}%** saldo (**{ROB_FAIL_TAX_PCT:.1}%** → Bank Negara)",
+         **🦹 Denda Gagal `/rob`**: **{} + {ROB_FAIL_BALANCE_PCT:.0}%** saldo (**{ROB_FAIL_TAX_PCT:.1}%** → Bank Negara) + **Penjara 30m**",
         format_rupiah(MIN_DEPOSIT),
         format_rupiah(ROB_FAIL_BASE_FINE)
     );
