@@ -1,13 +1,20 @@
 //! Prefix command wrappers for the Rupiah (`Rp`) economy system.
 //! Delegates directly to the shared core functions in `crate::commands::economy`.
 
-use serenity::all::{Context, CreateMessage, GuildId, Message, Permissions};
+use std::time::Duration;
+
+use serenity::all::{
+    Context, CreateAttachment, CreateMessage, EditAttachments, EditMessage, GuildId, Message,
+    Permissions,
+};
 
 use crate::commands::economy::admin::{
     exec_eco_give, exec_eco_kas, exec_eco_reset_all, exec_eco_reset_user, exec_eco_set,
     exec_eco_take, exec_eco_unjail, BalanceTarget,
 };
-use crate::commands::economy::minigames::{exec_blackjack, exec_coinflip, exec_slots};
+use crate::commands::economy::minigames::{
+    exec_blackjack, exec_coinflip, prepare_slots_spin, SLOTS_GIF_FILENAME, SLOTS_SUSPENSE_WAIT_MS,
+};
 use crate::commands::economy::{
     exec_balance, exec_beg, exec_daily, exec_deposit, exec_leaderboard, exec_pajak, exec_pay,
     exec_rob, exec_weekly, exec_withdraw, exec_work,
@@ -243,13 +250,42 @@ pub async fn cmd_slots(
             ctx,
             msg,
             format!(
-                "❌ Penggunaan: `{prefix}slots <taruhan>`\nContoh: `{prefix}slots 10k`, `{prefix}slots 50rb`, `{prefix}slots all`"
+                "❌ Penggunaan: `{prefix}slots <taruhan>` (tanpa max bet)\nContoh: `{prefix}slots 10k`, `{prefix}slots 500rb`, `{prefix}slots all`"
             ),
         )
         .await;
     }
-    let embed = exec_slots(ctx, guild_id, &msg.author, raw).await?;
-    reply_embed(ctx, msg, embed).await?;
+
+    let spin = match prepare_slots_spin(ctx, guild_id, &msg.author, raw).await? {
+        Ok(s) => s,
+        Err(err_embed) => {
+            reply_embed(ctx, msg, err_embed).await?;
+            return Ok(());
+        }
+    };
+
+    // Phase 1 (Suspense): post animated slots.gif + spinning embed
+    let attachment = CreateAttachment::bytes(spin.gif_bytes, SLOTS_GIF_FILENAME);
+    let mut sent = msg
+        .channel_id
+        .send_message(
+            &ctx.http,
+            CreateMessage::new()
+                .embed(spin.spinning_embed)
+                .add_file(attachment)
+                .reference_message(msg),
+        )
+        .await?;
+
+    // Wait for the staggered reels to stop inside the GIF
+    tokio::time::sleep(Duration::from_millis(SLOTS_SUSPENSE_WAIT_MS)).await;
+
+    // Phase 2 (Reveal): keep slots.gif attached and show outcome + updated Dompet
+    let mut edit = EditMessage::new().embed(spin.final_embed);
+    if !sent.attachments.is_empty() {
+        edit = edit.attachments(EditAttachments::keep_all(&sent));
+    }
+    sent.edit(&ctx.http, edit).await?;
     Ok(())
 }
 

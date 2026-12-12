@@ -57,7 +57,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) -> anyhow::Res
                     format!("`/pay <@user> <nominal>` / `{prefix}pay` — Transfer (pajak 1%-12.5% ke Bank Negara)"),
                     format!("`/rob <@user>` / `{prefix}rob` — Rampok Dompet member (Bank aman; gagal denda & penjara 30m)"),
                     format!("`/leaderboard` / `{prefix}lb` • `/pajak` / `{prefix}pajak` — Top Sultan & Kas Bank Negara"),
-                    format!("`/coinflip` (`{prefix}cf`) • `/slots` (`{prefix}slots`) • `/blackjack` (`{prefix}bj`) — Minigame Rupiah"),
+                    format!("`/coinflip` (`{prefix}cf`) • `/slots` (`{prefix}slots`, GIF tanpa max bet) • `/blackjack` (`{prefix}bj`) — Minigame"),
                     format!("`/eco give/take/set/reset/resetall/unjail/kas` — [Admin] Kontrol ekonomi server"),
                 ]
                 .join("\n"),

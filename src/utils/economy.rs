@@ -57,7 +57,6 @@ pub const CHAT_MAX_REWARD: i64 = 1_500;
 pub const MINIGAME_COOLDOWN_SECS: u64 = 5;
 pub const MINIGAME_MIN_BET: i64 = 1_000;
 pub const COINFLIP_MAX_BET: i64 = 100_000;
-pub const SLOTS_MAX_BET: i64 = 100_000;
 pub const BLACKJACK_MAX_BET: i64 = 250_000;
 pub const BLACKJACK_EXPIRE_SECS: u64 = 300;
 
@@ -446,18 +445,19 @@ pub fn roll_coinflip() -> CoinSide {
 #[derive(Debug, Clone)]
 pub struct SlotResult {
     pub reels: [&'static str; 3],
-    /// Total payout multiplier including original stake (`0.0` = lose, `1.5` = 2-match, `2.0..=5.0` = 3-match)
-    pub multiplier: f64,
+    pub indices: [usize; 3],
+    /// Payout multiplier in tenths (e.g. `0` = 0.0x, `15` = 1.5x, `50` = 5.0x)
+    pub multiplier_tenths: i64,
     pub label: &'static str,
 }
 
-const SLOT_SYMBOLS: &[(&str, u32, f64, &str)] = &[
-    ("🍒", 32, 2.0, "TRIPLE CHERRY!"),
-    ("🍋", 26, 2.5, "TRIPLE LEMON!"),
-    ("🍇", 20, 3.0, "TRIPLE GRAPE!"),
-    ("🔔", 12, 3.5, "BIG WIN BELL!"),
-    ("7️⃣", 7, 4.5, "MEGA WIN 777!"),
-    ("💎", 3, 5.0, "JACKPOT DIAMOND!"),
+const SLOT_SYMBOLS: &[(&str, u32, i64, &str)] = &[
+    ("🍒", 32, 20, "TRIPLE CHERRY!"),
+    ("🍋", 26, 25, "TRIPLE LEMON!"),
+    ("🍇", 20, 30, "TRIPLE GRAPE!"),
+    ("🔔", 12, 35, "BIG WIN BELL!"),
+    ("7️⃣", 7, 45, "MEGA WIN 777!"),
+    ("💎", 3, 50, "JACKPOT DIAMOND!"),
 ];
 
 fn pick_slot_symbol(rng: &mut impl Rng) -> usize {
@@ -479,24 +479,28 @@ pub fn roll_slots() -> SlotResult {
     let i1 = pick_slot_symbol(&mut rng);
     let i2 = pick_slot_symbol(&mut rng);
 
+    let indices = [i0, i1, i2];
     let reels = [SLOT_SYMBOLS[i0].0, SLOT_SYMBOLS[i1].0, SLOT_SYMBOLS[i2].0];
 
     if i0 == i1 && i1 == i2 {
         SlotResult {
             reels,
-            multiplier: SLOT_SYMBOLS[i0].2,
+            indices,
+            multiplier_tenths: SLOT_SYMBOLS[i0].2,
             label: SLOT_SYMBOLS[i0].3,
         }
     } else if i0 == i1 || i1 == i2 || i0 == i2 {
         SlotResult {
             reels,
-            multiplier: 1.5,
+            indices,
+            multiplier_tenths: 15,
             label: "2 Simbol Cocok!",
         }
     } else {
         SlotResult {
             reels,
-            multiplier: 0.0,
+            indices,
+            multiplier_tenths: 0,
             label: "Zonk! Belum Beruntung",
         }
     }

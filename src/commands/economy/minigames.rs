@@ -1,6 +1,6 @@
 //! Rupiah (`Rp`) Economy Minigames (Phase 5):
 //! - `/coinflip <side> <bet>` (`!cf`) — 50:50 coin toss (max bet Rp 100.000)
-//! - `/slots <bet>` (`!slots`) — 3-reel weighted slot machine (1.5x pair, 2x–5x triple, max bet Rp 100.000)
+//! - `/slots <bet>` (`!slots`) — Animated GIF 3-reel slot machine (Suspense Mode, 1.5x–5x, no max bet)
 //! - `/blackjack <bet>` (`!bj`) — Interactive Discord-button Blackjack (Hit / Stand / Double Down, max bet Rp 250.000)
 //!
 //! All minigames enforce the 30-minute Jail guard and 5-second anti-spam cooldown.
@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use serenity::all::{
     ButtonStyle, CommandInteraction, CommandOptionType, ComponentInteraction, Context,
-    CreateActionRow, CreateButton, CreateCommand, CreateCommandOption, CreateEmbed,
-    CreateEmbedFooter, CreateInteractionResponse, CreateInteractionResponseMessage, GuildId,
-    ReactionType, Timestamp, User, UserId,
+    CreateActionRow, CreateAttachment, CreateButton, CreateCommand, CreateCommandOption,
+    CreateEmbed, CreateEmbedFooter, CreateInteractionResponse, CreateInteractionResponseMessage,
+    EditAttachments, EditInteractionResponse, GuildId, ReactionType, Timestamp, User, UserId,
 };
 
 use crate::commands::economy::{check_jail, guild_only_guard};
@@ -21,9 +21,22 @@ use crate::state::{get_state, BlackjackGame, BotState};
 use crate::utils::economy::{
     format_hand, format_rupiah, hand_value, new_shuffled_deck, parse_rupiah, roll_coinflip,
     roll_slots, CoinSide, BLACKJACK_EXPIRE_SECS, BLACKJACK_MAX_BET, COINFLIP_MAX_BET,
-    MINIGAME_COOLDOWN_SECS, MINIGAME_MIN_BET, SLOTS_MAX_BET,
+    MINIGAME_COOLDOWN_SECS, MINIGAME_MIN_BET,
 };
-use crate::utils::embed_utils::{fixed_embed, reply_cmd_embed, reply_component_embed};
+use crate::utils::embed_utils::{
+    edit_cmd_embed, fixed_embed, reply_cmd_embed, reply_component_embed,
+};
+use crate::utils::slots_gif::{render_slots_gif, SlotsGifParams};
+
+pub const SLOTS_GIF_FILENAME: &str = "slots.gif";
+pub const SLOTS_SUSPENSE_WAIT_MS: u64 = 2_300;
+
+/// Prepared animated slot spin with GIF bytes and both suspense + revealed embeds.
+pub struct PreparedSlots {
+    pub gif_bytes: Vec<u8>,
+    pub spinning_embed: CreateEmbed,
+    pub final_embed: CreateEmbed,
+}
 
 // ── Slash Command Definitions ────────────────────────────────────────────────
 
@@ -52,12 +65,12 @@ pub fn register_coinflip() -> CreateCommand {
 
 pub fn register_slots() -> CreateCommand {
     CreateCommand::new("slots")
-        .description("🎰 Putar mesin slot Rupiah — multiplier 1.5x sampai 5x (max Rp 100.000)")
+        .description("🎰 Putar mesin slot GIF Rupiah (1.5x–5x, tanpa batas max bet)")
         .add_option(
             CreateCommandOption::new(
                 CommandOptionType::String,
                 "bet",
-                "Taruhan (contoh: 5k, 25rb, 100k, all)",
+                "Taruhan tanpa max bet (contoh: 5k, 100rb, 10jt, all)",
             )
             .required(true),
         )
@@ -94,10 +107,39 @@ pub async fn run_slots(ctx: &Context, interaction: &CommandInteraction) -> anyho
     let Some(guild_id) = guild_only_guard(ctx, interaction).await? else {
         return Ok(());
     };
+    interaction.defer(&ctx.http).await?;
+
     let opts = interaction.data.options();
     let bet = get_str(&opts, "bet").unwrap_or("");
-    let embed = exec_slots(ctx, guild_id, &interaction.user, bet).await?;
-    reply_cmd_embed(ctx, interaction, embed, false).await?;
+
+    let spin = match prepare_slots_spin(ctx, guild_id, &interaction.user, bet).await? {
+        Ok(s) => s,
+        Err(err_embed) => {
+            edit_cmd_embed(ctx, interaction, err_embed).await?;
+            return Ok(());
+        }
+    };
+
+    // Phase 1 (Suspense): post spinning GIF + blurple "Memutar..." embed
+    let attachment = CreateAttachment::bytes(spin.gif_bytes, SLOTS_GIF_FILENAME);
+    let sent = interaction
+        .edit_response(
+            &ctx.http,
+            EditInteractionResponse::new()
+                .embed(spin.spinning_embed)
+                .new_attachment(attachment),
+        )
+        .await?;
+
+    // Wait until the staggered GIF reels finish locking onto the result
+    tokio::time::sleep(Duration::from_millis(SLOTS_SUSPENSE_WAIT_MS)).await;
+
+    // Phase 2 (Reveal): keep the slots.gif attachment and reveal final outcome + balance
+    let mut reveal = EditInteractionResponse::new().embed(spin.final_embed);
+    if !sent.attachments.is_empty() {
+        reveal = reveal.attachments(EditAttachments::keep_all(&sent));
+    }
+    interaction.edit_response(&ctx.http, reveal).await?;
     Ok(())
 }
 
@@ -141,7 +183,7 @@ async fn stamp_cooldown(state: &BotState, guild_id: GuildId, user_id: UserId) {
     map.insert((guild_id, user_id), Instant::now());
 }
 
-fn validate_bet(raw_bet: &str, cash: i64, max_bet: i64) -> Result<i64, CreateEmbed> {
+fn validate_bet(raw_bet: &str, cash: i64, max_bet: Option<i64>) -> Result<i64, CreateEmbed> {
     if cash < MINIGAME_MIN_BET {
         return Err(fixed_embed(
             0xED4245,
@@ -153,7 +195,10 @@ fn validate_bet(raw_bet: &str, cash: i64, max_bet: i64) -> Result<i64, CreateEmb
         ));
     }
 
-    let max_for_all = cash.min(max_bet);
+    let max_for_all = match max_bet {
+        Some(cap) => cash.min(cap),
+        None => cash,
+    };
     let Some(bet) = parse_rupiah(raw_bet, max_for_all) else {
         return Err(fixed_embed(
             0xED4245,
@@ -171,14 +216,16 @@ fn validate_bet(raw_bet: &str, cash: i64, max_bet: i64) -> Result<i64, CreateEmb
         ));
     }
 
-    if bet > max_bet {
-        return Err(fixed_embed(
-            0xED4245,
-            format!(
-                "❌ Maksimal taruhan untuk game ini adalah **{}**.",
-                format_rupiah(max_bet)
-            ),
-        ));
+    if let Some(cap) = max_bet {
+        if bet > cap {
+            return Err(fixed_embed(
+                0xED4245,
+                format!(
+                    "❌ Maksimal taruhan untuk game ini adalah **{}**.",
+                    format_rupiah(cap)
+                ),
+            ));
+        }
     }
 
     if bet > cash {
@@ -233,7 +280,7 @@ pub async fn exec_coinflip(
         .get(&uid)
         .map(|a| a.cash)
         .unwrap_or(0);
-    let bet = match validate_bet(raw_bet, cash, COINFLIP_MAX_BET) {
+    let bet = match validate_bet(raw_bet, cash, Some(COINFLIP_MAX_BET)) {
         Ok(b) => b,
         Err(e) => return Ok(e),
     };
@@ -301,14 +348,14 @@ pub async fn exec_coinflip(
     Ok(embed)
 }
 
-// ── Slots Core ───────────────────────────────────────────────────────────────
+// ── Slots Core (Animated GIF + Suspense Mode, Unlimited Max Bet) ───────────────
 
-pub async fn exec_slots(
+pub async fn prepare_slots_spin(
     ctx: &Context,
     guild_id: GuildId,
     user: &User,
     raw_bet: &str,
-) -> anyhow::Result<CreateEmbed> {
+) -> anyhow::Result<Result<PreparedSlots, CreateEmbed>> {
     let state = get_state(ctx).await;
     let guild_key = guild_id.to_string();
     let uid = user.id.to_string();
@@ -316,14 +363,14 @@ pub async fn exec_slots(
 
     let cfg = state.db.get_guild_config(&guild_key).await?;
     if let Some(jail_embed) = check_jail(&cfg, &uid, now_ms) {
-        return Ok(jail_embed);
+        return Ok(Err(jail_embed));
     }
 
     if let Some(wait_s) = check_cooldown(&state, guild_id, user.id).await {
-        return Ok(fixed_embed(
+        return Ok(Err(fixed_embed(
             0xFEE75C,
             format!("⏳ Tunggu **{wait_s} detik** sebelum bermain minigame lagi."),
-        ));
+        )));
     }
 
     let cash = cfg
@@ -331,17 +378,47 @@ pub async fn exec_slots(
         .get(&uid)
         .map(|a| a.cash)
         .unwrap_or(0);
-    let bet = match validate_bet(raw_bet, cash, SLOTS_MAX_BET) {
+    // Slots has NO max bet limit (only MINIGAME_MIN_BET and player's Dompet balance)
+    let bet = match validate_bet(raw_bet, cash, None) {
         Ok(b) => b,
-        Err(e) => return Ok(e),
+        Err(e) => return Ok(Err(e)),
     };
 
     stamp_cooldown(&state, guild_id, user.id).await;
 
     let res = roll_slots();
-    let gross_payout = ((bet as f64) * res.multiplier).round() as i64;
-    let net_delta = gross_payout - bet;
+    // Exact integer math in i128 prevents precision loss on huge unlimited bets
+    let gross_i128 = if res.multiplier_tenths > 0 {
+        ((bet as i128) * (res.multiplier_tenths as i128) + 5) / 10
+    } else {
+        0
+    };
+    let gross_payout = gross_i128.min(i64::MAX as i128) as i64;
+    let net_delta = gross_payout.saturating_sub(bet);
     let won = gross_payout > 0;
+    let mult_display = (res.multiplier_tenths as f64) / 10.0;
+
+    let bet_display = format_rupiah(bet);
+    let banner_text = if res.multiplier_tenths >= 35 {
+        format!("JACKPOT {mult_display:.1}x!")
+    } else if res.multiplier_tenths >= 20 {
+        format!("MENANG {mult_display:.1}x!")
+    } else if res.multiplier_tenths > 0 {
+        format!("2 COCOK {mult_display:.1}x!")
+    } else {
+        "BELUM BERUNTUNG".to_string()
+    };
+
+    let gif_bytes = render_slots_gif(
+        state.fonts.clone(),
+        SlotsGifParams {
+            indices: res.indices,
+            multiplier_tenths: res.multiplier_tenths,
+            bet_display: bet_display.clone(),
+            banner_text,
+        },
+    )
+    .await?;
 
     let mut new_cash = 0_i64;
     let mut wins = 0_u64;
@@ -363,18 +440,28 @@ pub async fn exec_slots(
         })
         .await?;
 
-    let reel_display = format!(
-        "╔══════════════╗\n║  {}  │  {}  │  {}  ║\n╚══════════════╝",
-        res.reels[0], res.reels[1], res.reels[2]
-    );
+    let attachment_url = format!("attachment://{SLOTS_GIF_FILENAME}");
 
-    let (color, outcome_line) = if res.multiplier >= 3.0 {
+    let spinning_embed = CreateEmbed::new()
+        .color(0x5865F2)
+        .title("🎰 Mesin Slot Rupiah — Memutar...")
+        .description(format!(
+            "Taruhan: **{bet_display}**\n⏳ Gulungan sedang berputar... Semoga beruntung!"
+        ))
+        .image(attachment_url.clone())
+        .footer(CreateEmbedFooter::new(format!(
+            "{} • Menunggu hasil putaran...",
+            user.name
+        )))
+        .timestamp(Timestamp::now());
+
+    let (color, headline, outcome_line) = if res.multiplier_tenths >= 30 {
         (
             0xFEE75C,
+            "🎰 Mesin Slot Rupiah — JACKPOT!",
             format!(
-                "🎉 **{}** (`{:.1}x`) — Total dapat **{}** *(profit +{})*!",
+                "🎉 **{}** (`{mult_display:.1}x`) — Total dapat **{}** *(profit +{})*!",
                 res.label,
-                res.multiplier,
                 format_rupiah(gross_payout),
                 format_rupiah(net_delta)
             ),
@@ -382,10 +469,10 @@ pub async fn exec_slots(
     } else if won {
         (
             0x57F287,
+            "🎰 Mesin Slot Rupiah — MENANG!",
             format!(
-                "✨ **{}** (`{:.1}x`) — Total dapat **{}** *(profit +{})*!",
+                "✨ **{}** (`{mult_display:.1}x`) — Total dapat **{}** *(profit +{})*!",
                 res.label,
-                res.multiplier,
                 format_rupiah(gross_payout),
                 format_rupiah(net_delta)
             ),
@@ -393,20 +480,25 @@ pub async fn exec_slots(
     } else {
         (
             0xED4245,
-            format!("💸 **{}** — Kamu kalah **-{}**.", res.label, format_rupiah(bet)),
+            "🎰 Mesin Slot Rupiah — KALAH",
+            format!("💸 **{}** — Kamu kalah **-{bet_display}**.", res.label),
         )
     };
 
-    let embed = CreateEmbed::new()
+    let final_embed = CreateEmbed::new()
         .color(color)
-        .title("🎰 Mesin Slot Rupiah")
-        .description(format!("```\n{reel_display}\n```\n{outcome_line}"))
+        .title(headline)
+        .description(format!(
+            "Hasil: **{} │ {} │ {}**\n{outcome_line}",
+            res.reels[0], res.reels[1], res.reels[2]
+        ))
+        .image(attachment_url)
         .fields([
-            ("🎲 Taruhan", format!("**{}**", format_rupiah(bet)), true),
+            ("🎲 Taruhan", format!("**{bet_display}**"), true),
             ("💵 Saldo Dompet", format!("**{}**", format_rupiah(new_cash)), true),
             (
                 "📊 Tabel Multiplier",
-                "2 sama `1.5x` • 🍒 `2x` • 🍋 `2.5x` • 🍇 `3x` • 🔔 `3.5x` • 7️⃣ `4.5x` • 💎 `5x`"
+                "2 sama `1.5x` • 🍒 `2x` • 🍋 `2.5x` • 🍇 `3x` • 🔔 `3.5x` • 7️⃣ `4.5x` • 💎 `5x` *(tanpa max bet)*"
                     .to_string(),
                 false,
             ),
@@ -417,7 +509,11 @@ pub async fn exec_slots(
         )))
         .timestamp(Timestamp::now());
 
-    Ok(embed)
+    Ok(Ok(PreparedSlots {
+        gif_bytes,
+        spinning_embed,
+        final_embed,
+    }))
 }
 
 // ── Blackjack Core & Interactive Buttons ─────────────────────────────────────
@@ -567,7 +663,7 @@ pub async fn exec_blackjack(
         .get(&uid)
         .map(|a| a.cash)
         .unwrap_or(0);
-    let bet = match validate_bet(raw_bet, cash, BLACKJACK_MAX_BET) {
+    let bet = match validate_bet(raw_bet, cash, Some(BLACKJACK_MAX_BET)) {
         Ok(b) => b,
         Err(e) => return Ok((e, vec![])),
     };
