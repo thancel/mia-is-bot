@@ -871,6 +871,7 @@ pub async fn handle_blackjack_button(
             .map(|a| a.cash)
             .unwrap_or(0);
         if current_cash < game.bet {
+            let needed_bet = game.bet;
             {
                 let mut games = state.blackjack_games.lock().await;
                 games.insert(game_id.to_string(), game);
@@ -882,7 +883,7 @@ pub async fn handle_blackjack_button(
                     0xED4245,
                     format!(
                         "❌ Saldo Dompet tidak cukup untuk Double Down! Butuh tambahan **{}**.",
-                        format_rupiah(game.bet)
+                        format_rupiah(needed_bet)
                     ),
                 ),
                 true,
