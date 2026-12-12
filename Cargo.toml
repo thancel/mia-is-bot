@@ -1,0 +1,46 @@
+[package]
+name = "mia-is-bot"
+version = "1.0.0"
+edition = "2021"
+description = "A feature-rich Discord bot built in Rust with Serenity"
+license = "ISC"
+
+[lib]
+name = "mia_is_bot"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mia-is-bot"
+path = "src/main.rs"
+
+[[bin]]
+name = "deploy-commands"
+path = "src/bin/deploy_commands.rs"
+
+[dependencies]
+serenity = { version = "0.12.5", default-features = false, features = [
+    "builder",
+    "cache",
+    "chrono",
+    "client",
+    "collector",
+    "gateway",
+    "http",
+    "model",
+    "rustls_backend",
+    "utils",
+] }
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dotenvy = "0.15"
+chrono = { version = "0.4", features = ["serde"] }
+rand = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+ab_glyph = "0.2"
+sysinfo = "0.33"
+regex = "1"
+urlencoding = "2.1"
+anyhow = "1"
+async-trait = "0.1"

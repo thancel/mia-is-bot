@@ -1,26 +1,27 @@
-# 🤖 Mia Discord Bot
+# 🤖 Mia Discord Bot (Rust)
 
-A feature-rich Discord bot built with **Discord.js v14**.
+A feature-rich Discord bot migrated to **Rust** using **[Serenity v0.12](https://github.com/serenity-rs/serenity)** and **Tokio**.
 
 **Features:**
-- 🛡️ **Moderation** — Ban, Kick, Mute, Warn, Purge, Unban, Log Config
+- 🛡️ **Moderation** — Ban (permanent & temporary), Kick, Mute, Unmute, Warn, Purge, Unban, Log Config
 - 🎙️ **Temp Voice** — Auto-create & delete private voice rooms with an interactive control panel
+- 🎫 **Tickets** — Private support tickets with modal reasons, staff accept/reject, user add/remove, and saved transcripts
 - 🎌 **Anime / Manga** — Search info via AniList GraphQL with interactive selection menus
-- 👋 **Welcome & Goodbye** — Custom image cards with embed notifications
+- 👋 **Welcome & Goodbye** — Custom 1280×720 image cards (pure Rust via `image` + `ab_glyph`) with embed notifications
 - 🏷️ **Auto-Role** — Automatically assign roles to new members upon joining
-- 🎭 **Reaction Role** — Custom button-based role panels with complete management
-- 🎉 **Giveaway** — Manage giveaways with precise timers, instant rerolls, and rich embeds
-- ℹ️ **Info** — Server info, User info, Help
+- 🎭 **Reaction Role** — Custom button-based role panels with complete management & autocomplete
+- 🎉 **Giveaway** — Manage giveaways with persistent timers, instant rerolls, and rich embeds
+- ℹ️ **Info** — Server info, User info, Help, Say
 
 ---
 
 ## 📋 Requirements
 
-- **[Node.js](https://nodejs.org) v20 or later** (minimum v20.0.0)
-  > Required because `@supabase/supabase-js` needs Node ≥ 20.
-  > Recommended: **v20 LTS** or **v22 LTS** for best stability.
-- Bot Token from [Discord Developer Portal](https://discord.com/developers/applications)
-- Intents enabled: **SERVER MEMBERS INTENT** & **MESSAGE CONTENT INTENT**
+- **[Rust](https://www.rust-lang.org/tools/install)** (stable toolchain, Rust 1.75+ / edition 2021)
+- Bot Token & Application (Client) ID from the [Discord Developer Portal](https://discord.com/developers/applications)
+- Privileged Gateway Intents enabled: **SERVER MEMBERS INTENT** & **MESSAGE CONTENT INTENT**
+
+> **Zero native C dependencies required:** Networking uses `rustls` (no OpenSSL), and Welcome/Goodbye image rendering uses pure-Rust `image` + `ab_glyph` with bundled open-source fonts (`assets/fonts/`).
 
 ---
 
@@ -28,8 +29,8 @@ A feature-rich Discord bot built with **Discord.js v14**.
 
 | Mode | When used | Notes |
 |------|-----------|-------|
-| **Supabase** | `SUPABASE_URL` + `SUPABASE_KEY` filled in `.env` | Cloud PostgreSQL. Recommended for production. |
-| **JSON file** | `.env` left empty | Saves to `data/db.json`. Persistent across restarts. No setup needed. |
+| **Supabase** | `SUPABASE_URL` + `SUPABASE_KEY` filled in `.env` | Cloud PostgreSQL via PostgREST. 100% compatible with the original schema. |
+| **JSON file** | `.env` left empty | Saves to `data/db.json`. Persistent across restarts. 100% compatible with existing `data/db.json` files. |
 
 ### Setup Supabase (optional)
 
@@ -65,22 +66,16 @@ CREATE TABLE IF NOT EXISTS temp_voices (
 
 ---
 
-## 🚀 Installation
+## 🚀 Installation & Usage
 
 ### 1. Clone / Download
 
 ```bash
-git clone <repo-url>
-cd discord-bot
+git clone https://github.com/thancel/mia-is-bot.git
+cd mia-is-bot
 ```
 
-### 2. Install dependencies
-
-```bash
-npm install
-```
-
-### 3. Configure `.env`
+### 2. Configure `.env`
 
 Copy `.env.example` to `.env` and fill in:
 
@@ -94,27 +89,36 @@ SUPABASE_URL=https://xxxx.supabase.co
 SUPABASE_KEY=your_anon_key_here
 ```
 
+### 3. Build the project
+
+```bash
+# Development build
+cargo build
+
+# Optimized release build
+cargo build --release
+```
+
 ### 4. Deploy slash commands
 
 ```bash
-npm run deploy
+cargo run --bin deploy-commands
 ```
 
 > `GUILD_ID` filled → commands register **instantly** (development).
-> `GUILD_ID` empty  → commands register **globally** (~1 hour).
+> `GUILD_ID` empty → commands register **globally** (~1 hour).
 
 ### 5. Start the bot
 
 ```bash
-npm start
+# Development
+cargo run --bin mia-is-bot
 
-# Development mode (auto-restart on file change)
-npm run dev
+# Production (release binary)
+cargo run --release --bin mia-is-bot
 ```
 
 ---
-
-
 
 ## 🔐 Required Bot Permissions
 
@@ -128,7 +132,7 @@ npm run dev
 - Moderate Members (for timeout)
 - Manage Messages
 - Move Members
-- Send Messages, Embed Links
+- Send Messages, Embed Links, Attach Files
 - Read Message History
 
 ---
@@ -136,5 +140,6 @@ npm run dev
 ## 📝 Notes
 
 - **JSON mode** (`data/db.json`): Data is saved to disk on every write and persists across bot restarts. No external setup required.
-- **Supabase mode**: Persistent cloud PostgreSQL. Recommended for production or multi-instance deployments.
+- **Supabase mode**: Persistent cloud PostgreSQL via PostgREST. Recommended for production or multi-instance deployments.
 - **AniList API** is free and requires no API key.
+- **Bundled fonts**: `BebasNeue-Regular.ttf`, `Montserrat-Regular.ttf`, and `Montserrat-Bold.ttf` are embedded directly into the binary via `include_bytes!`.
