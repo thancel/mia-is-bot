@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use serenity::all::{ChannelId, Context, UserId};
@@ -21,6 +22,8 @@ pub struct BotState {
     pub giveaway_lock: Arc<Mutex<()>>,
     /// Preloaded fonts for welcome & goodbye image rendering
     pub fonts: Arc<WelcomeFonts>,
+    /// Guards against spawning duplicate status rotation loops on gateway reconnect
+    pub status_rotator_started: AtomicBool,
 }
 
 pub struct BotStateKey;

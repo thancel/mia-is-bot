@@ -1,5 +1,8 @@
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
+use rand::Rng;
 use serenity::all::{ActivityData, ChannelId, Context, Ready};
 use sysinfo::{get_current_pid, System};
 
@@ -15,6 +18,88 @@ const ASCII_ART: &str = r#"
  ██║ ╚═╝ ██║██║██║  ██║
  ╚═╝     ╚═╝╚═╝╚═╝  ╚═╝
 "#;
+
+const STREAM_URL: &str = "https://www.twitch.tv/discord";
+const STATUS_INTERVAL_SECS: u64 = 20;
+
+#[derive(Clone, Copy)]
+enum StatusKind {
+    Streaming,
+    Watching,
+    Playing,
+    Listening,
+    Competing,
+}
+
+const STATUS_POOL: &[(StatusKind, &str)] = &[
+    (StatusKind::Streaming, "/help • !help • Mia Bot"),
+    (StatusKind::Streaming, "Live in {servers} servers ✨"),
+    (StatusKind::Streaming, "Temp Voice & Giveaways 🎉"),
+    (StatusKind::Streaming, "Mia Bot • Powered by Rust 🦀"),
+    (StatusKind::Watching, "{servers} servers • {members} members"),
+    (StatusKind::Watching, "anime & manga on AniList 🎌"),
+    (StatusKind::Watching, "tickets & moderation logs 🛡️"),
+    (StatusKind::Watching, "new members join 👋"),
+    (StatusKind::Watching, "@Mia prefix to change prefix"),
+    (StatusKind::Playing, "/help | !help"),
+    (StatusKind::Playing, "with {servers} communities 🤖"),
+    (StatusKind::Playing, "with Reaction Roles 🎭"),
+    (StatusKind::Listening, "your commands | !help"),
+    (StatusKind::Listening, "private voice rooms 🎙️"),
+    (StatusKind::Listening, "@Mia prefix ⚙️"),
+    (StatusKind::Competing, "Server Moderation 🛡️"),
+    (StatusKind::Competing, "Giveaways & Events 🎉"),
+];
+
+fn pick_random_activity(
+    ctx: &Context,
+    fallback_servers: usize,
+    last_idx: &mut Option<usize>,
+) -> ActivityData {
+    let cached_guilds = ctx.cache.guilds();
+    let server_count = if cached_guilds.is_empty() {
+        fallback_servers
+    } else {
+        cached_guilds.len()
+    };
+
+    let mut total_members = 0_u64;
+    for gid in &cached_guilds {
+        if let Some(g) = ctx.cache.guild(*gid) {
+            total_members = total_members.saturating_add(g.member_count);
+        }
+    }
+
+    let idx = {
+        let mut rng = rand::thread_rng();
+        let len = STATUS_POOL.len();
+        let mut candidate = rng.gen_range(0..len);
+        if len > 1 {
+            if let Some(prev) = *last_idx {
+                while candidate == prev {
+                    candidate = rng.gen_range(0..len);
+                }
+            }
+        }
+        candidate
+    };
+    *last_idx = Some(idx);
+
+    let (kind, template) = STATUS_POOL[idx];
+    let text = template
+        .replace("{servers}", &server_count.to_string())
+        .replace("{members}", &total_members.to_string());
+
+    match kind {
+        StatusKind::Streaming => {
+            ActivityData::streaming(text.clone(), STREAM_URL).unwrap_or_else(|_| ActivityData::playing(text))
+        }
+        StatusKind::Watching => ActivityData::watching(text),
+        StatusKind::Playing => ActivityData::playing(text),
+        StatusKind::Listening => ActivityData::listening(text),
+        StatusKind::Competing => ActivityData::competing(text),
+    }
+}
 
 pub async fn handle(ctx: &Context, ready_data: Ready) {
     // Measure CPU usage across MINIMUM_CPU_UPDATE_INTERVAL
@@ -54,13 +139,21 @@ pub async fn handle(ctx: &Context, ready_data: Ready) {
     println!("🧠 Bot RAM:        {:.2} MB", bot_ram_mb);
     println!();
 
-    if let Ok(activity) =
-        ActivityData::streaming("/help • Mia Bot • Online", "https://www.twitch.tv/discord")
-    {
-        ctx.set_activity(Some(activity));
-    }
-
     let state = get_state(ctx).await;
+
+    // Start auto-rotating random activity status (Streaming / Watching / Playing / Listening / Competing)
+    if !state.status_rotator_started.swap(true, Ordering::SeqCst) {
+        let rotator_ctx = ctx.clone();
+        let initial_servers = ready_data.guilds.len();
+        tokio::spawn(async move {
+            let mut last_idx: Option<usize> = None;
+            loop {
+                let activity = pick_random_activity(&rotator_ctx, initial_servers, &mut last_idx);
+                rotator_ctx.set_activity(Some(activity));
+                tokio::time::sleep(Duration::from_secs(STATUS_INTERVAL_SECS)).await;
+            }
+        });
+    }
 
     // Refresh voice panels across all guilds after restart
     let mut refreshed = 0usize;

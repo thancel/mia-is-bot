@@ -18,7 +18,7 @@ use crate::utils::embed_utils::{
     fixed_embed, parse_emoji, parse_hex_u32, random_color, reply_cmd_embed, truncate_chars,
 };
 
-fn style_str_to_u8(s: &str) -> u8 {
+pub fn style_str_to_u8(s: &str) -> u8 {
     match s {
         "blurple" => 1,
         "grey" => 2,
@@ -37,7 +37,7 @@ fn style_from_u8(s: u8) -> ButtonStyle {
     }
 }
 
-fn generate_panel_id(existing: &HashMap<String, ReactionRolePanel>) -> String {
+pub fn generate_panel_id(existing: &HashMap<String, ReactionRolePanel>) -> String {
     let mut rng = rand::thread_rng();
     loop {
         let num: u16 = rng.gen_range(1000..=9999);
@@ -48,7 +48,7 @@ fn generate_panel_id(existing: &HashMap<String, ReactionRolePanel>) -> String {
     }
 }
 
-fn replace_nl(input: &str) -> String {
+pub fn replace_nl(input: &str) -> String {
     let re = Regex::new(r"(?i)\{nl\}").expect("valid regex");
     re.replace_all(input, "\n").into_owned()
 }
@@ -96,7 +96,7 @@ pub fn build_panel_embed(panel: &ReactionRolePanel) -> CreateEmbed {
         .timestamp(Timestamp::now())
 }
 
-async fn refresh_panel(ctx: &Context, panel: &ReactionRolePanel) -> bool {
+pub async fn refresh_panel(ctx: &Context, panel: &ReactionRolePanel) -> bool {
     let Ok(ch_u64) = panel.channel_id.parse::<u64>() else {
         return false;
     };

@@ -3,6 +3,8 @@
 A feature-rich Discord bot migrated to **Rust** using **[Serenity v0.12](https://github.com/serenity-rs/serenity)** and **Tokio**.
 
 **Features:**
+- ✨ **Dynamic Rotating Status** — Auto-rotates randomly across Streaming, Watching, Playing, Listening, and Competing statuses with live server/member stats
+- ⌨️ **Dual Command Support** — Full Slash Commands (`/`) **and** Prefix Commands (`!` by default), customizable per server via `@Mia prefix <new>` (e.g. `@Mia prefix ?`), `@Mia prefix reset`, or `/prefix`
 - 🛡️ **Moderation** — Ban (permanent & temporary), Kick, Mute, Unmute, Warn, Purge, Unban, Log Config
 - 🎙️ **Temp Voice** — Auto-create & delete private voice rooms with an interactive control panel
 - 🎫 **Tickets** — Private support tickets with modal reasons, staff accept/reject, user add/remove, and saved transcripts
@@ -11,7 +13,7 @@ A feature-rich Discord bot migrated to **Rust** using **[Serenity v0.12](https:/
 - 🏷️ **Auto-Role** — Automatically assign roles to new members upon joining
 - 🎭 **Reaction Role** — Custom button-based role panels with complete management & autocomplete
 - 🎉 **Giveaway** — Manage giveaways with persistent timers, instant rerolls, and rich embeds
-- ℹ️ **Info** — Server info, User info, Help, Say
+- ℹ️ **Info** — Server info, User info, Help, Ping, Say
 
 ---
 

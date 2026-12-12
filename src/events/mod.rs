@@ -1,14 +1,15 @@
 pub mod guild_member_add;
 pub mod guild_member_remove;
 pub mod interaction_create;
+pub mod message;
 pub mod message_delete;
 pub mod ready;
 pub mod voice_state_update;
 
 use async_trait::async_trait;
 use serenity::all::{
-    ChannelId, Context, EventHandler, GuildId, Interaction, Member, MessageId, Ready, User,
-    VoiceState,
+    ChannelId, Context, EventHandler, GuildId, Interaction, Member, Message, MessageId, Ready,
+    User, VoiceState,
 };
 
 pub struct Handler;
@@ -35,6 +36,10 @@ impl EventHandler for Handler {
 
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
         interaction_create::handle(&ctx, interaction).await;
+    }
+
+    async fn message(&self, ctx: Context, msg: Message) {
+        message::handle(&ctx, msg).await;
     }
 
     async fn message_delete(

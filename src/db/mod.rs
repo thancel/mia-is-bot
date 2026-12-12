@@ -10,9 +10,12 @@ use serde_json::Value;
 use self::json::JsonAdapter;
 use self::supabase::SupabaseAdapter;
 
+pub const DEFAULT_PREFIX: &str = "!";
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GuildConfig {
+    pub prefix: Option<String>,
     pub welcome_channel_id: Option<String>,
     pub goodbye_channel_id: Option<String>,
     pub welcome_text: Option<String>,
@@ -38,6 +41,17 @@ pub struct GuildConfig {
     /// Preserves any unknown extra properties from existing JSON/Supabase records.
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+impl GuildConfig {
+    /// Returns the guild's configured prefix, or `"!"` if not customized.
+    pub fn effective_prefix(&self) -> &str {
+        self.prefix
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_PREFIX)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

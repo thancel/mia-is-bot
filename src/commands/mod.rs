@@ -1,6 +1,7 @@
 pub mod anime;
 pub mod info;
 pub mod moderation;
+pub mod prefix;
 pub mod tickets;
 pub mod voice;
 
@@ -9,7 +10,7 @@ use serenity::all::{
     PartialChannel, PartialMember, Permissions, ResolvedOption, ResolvedValue, Role, User,
 };
 
-/// Returns all 21 slash command definitions for deployment via `deploy-commands`.
+/// Returns all 22 slash command definitions for deployment via `deploy-commands`.
 pub fn all_commands() -> Vec<CreateCommand> {
     vec![
         // Anime & Manga
@@ -19,6 +20,7 @@ pub fn all_commands() -> Vec<CreateCommand> {
         info::welcome::register(),
         info::goodbye::register(),
         info::help::register(),
+        info::prefix::register(),
         info::info::register_serverinfo(),
         info::info::register_userinfo(),
         info::say::register(),
@@ -49,6 +51,7 @@ pub async fn dispatch_command(ctx: &Context, interaction: &CommandInteraction) -
         "welcome" => info::welcome::run(ctx, interaction).await,
         "goodbye" => info::goodbye::run(ctx, interaction).await,
         "help" => info::help::run(ctx, interaction).await,
+        "prefix" => info::prefix::run(ctx, interaction).await,
         "serverinfo" => info::info::run_serverinfo(ctx, interaction).await,
         "userinfo" => info::info::run_userinfo(ctx, interaction).await,
         "say" => info::say::run(ctx, interaction).await,

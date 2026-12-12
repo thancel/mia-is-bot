@@ -7,8 +7,9 @@ use serde::Deserialize;
 use serenity::all::{
     Colour, CommandInteraction, ComponentInteractionCollector, ComponentInteractionDataKind,
     Context, CreateActionRow, CreateEmbed, CreateEmbedFooter, CreateInteractionResponse,
-    CreateInteractionResponseMessage, CreateSelectMenu, CreateSelectMenuKind,
-    CreateSelectMenuOption, EditInteractionResponse, ResolvedValue, Timestamp,
+    CreateInteractionResponseMessage, CreateMessage, CreateSelectMenu, CreateSelectMenuKind,
+    CreateSelectMenuOption, EditInteractionResponse, EditMessage, Message, ResolvedValue,
+    Timestamp,
 };
 
 use crate::state::get_state;
@@ -633,6 +634,183 @@ pub async fn run_search(ctx: &Context, interaction: &CommandInteraction, media_t
                 .edit_response(
                     &ctx.http,
                     EditInteractionResponse::new()
+                        .embed(expired_embed)
+                        .components(vec![CreateActionRow::SelectMenu(disabled_select)]),
+                )
+                .await;
+        }
+    }
+}
+
+/// Prefix-command variant of AniList search with the same interactive select menu & timeout.
+pub async fn run_search_from_message(
+    ctx: &Context,
+    msg: &Message,
+    media_type: &str,
+    query: &str,
+) {
+    let state = get_state(ctx).await;
+
+    let results = match search_anilist(&state.http_client, query, media_type).await {
+        Ok(res) => res,
+        Err(err) => {
+            eprintln!("[AniList] Error: {err}");
+            let _ = msg
+                .channel_id
+                .send_message(
+                    &ctx.http,
+                    CreateMessage::new()
+                        .embed(
+                            CreateEmbed::new().color(0xED4245).description(format!(
+                                "❌ Failed to reach AniList API: `{err}`\nPlease try again later."
+                            )),
+                        )
+                        .reference_message(msg),
+                )
+                .await;
+            return;
+        }
+    };
+
+    if results.is_empty() {
+        let _ = msg
+            .channel_id
+            .send_message(
+                &ctx.http,
+                CreateMessage::new()
+                    .embed(
+                        CreateEmbed::new()
+                            .color(0xED4245)
+                            .description(format!("❌ No results found for: **{query}**")),
+                    )
+                    .reference_message(msg),
+            )
+            .await;
+        return;
+    }
+
+    if results.len() == 1 {
+        let _ = msg
+            .channel_id
+            .send_message(
+                &ctx.http,
+                CreateMessage::new()
+                    .embed(build_embed(&results[0]))
+                    .reference_message(msg),
+            )
+            .await;
+        return;
+    }
+
+    let type_label = if media_type == "ANIME" {
+        "🎌 Anime"
+    } else {
+        "📚 Manga"
+    };
+    let preview_embed = CreateEmbed::new()
+        .color(0xFFA500)
+        .title(format!("🔍 Search Results: \"{query}\""))
+        .description(format!(
+            "Found **{}** results for {type_label}.\n<@{}>, choose from the dropdown below.",
+            results.len(),
+            msg.author.id
+        ))
+        .footer(CreateEmbedFooter::new("⏱️ Selection expires in 5 minutes"));
+
+    let custom_id = format!("anilist_msg_{}_{}", media_type.to_lowercase(), msg.id);
+    let options = build_select_options(&results);
+    let select = CreateSelectMenu::new(
+        custom_id.clone(),
+        CreateSelectMenuKind::String {
+            options: options.clone(),
+        },
+    )
+    .placeholder("Select a title...");
+
+    let sent = match msg
+        .channel_id
+        .send_message(
+            &ctx.http,
+            CreateMessage::new()
+                .embed(preview_embed)
+                .components(vec![CreateActionRow::SelectMenu(select)])
+                .reference_message(msg),
+        )
+        .await
+    {
+        Ok(m) => m,
+        Err(err) => {
+            eprintln!("[AniList] Failed to send search results: {err}");
+            return;
+        }
+    };
+
+    let maybe_comp = ComponentInteractionCollector::new(&ctx.shard)
+        .author_id(msg.author.id)
+        .channel_id(msg.channel_id)
+        .message_id(sent.id)
+        .custom_ids(vec![custom_id.clone()])
+        .timeout(Duration::from_secs(TIMEOUT_SECS))
+        .next()
+        .await;
+
+    match maybe_comp {
+        Some(comp) => {
+            let selected_id = match &comp.data.kind {
+                ComponentInteractionDataKind::StringSelect { values } => {
+                    values.first().and_then(|v| v.parse::<i64>().ok())
+                }
+                _ => None,
+            };
+
+            let media = selected_id.and_then(|id| results.iter().find(|m| m.id == id));
+
+            let response_msg = match media {
+                Some(m) => CreateInteractionResponseMessage::new()
+                    .embed(build_embed(m))
+                    .components(vec![]),
+                None => CreateInteractionResponseMessage::new()
+                    .embed(
+                        CreateEmbed::new()
+                            .color(0xED4245)
+                            .description("❌ Data not found. Please search again."),
+                    )
+                    .components(vec![]),
+            };
+
+            let _ = comp
+                .create_response(
+                    &ctx.http,
+                    CreateInteractionResponse::UpdateMessage(response_msg),
+                )
+                .await;
+        }
+        None => {
+            let disabled_select = CreateSelectMenu::new(
+                custom_id,
+                CreateSelectMenuKind::String { options },
+            )
+            .placeholder("Select a title...")
+            .disabled(true);
+
+            let expired_embed = CreateEmbed::new()
+                .color(0x99AAB5)
+                .title(format!("🔍 Search Results: \"{query}\""))
+                .description(format!(
+                    "Found **{}** results, but <@{}> didn't select.\nRun the command again to search.",
+                    results.len(),
+                    msg.author.id
+                ))
+                .footer(CreateEmbedFooter::new(
+                    "⏱️ Selection expired after 5 minutes",
+                ));
+
+            let _ = msg
+                .channel_id
+                .edit_message(
+                    &ctx.http,
+                    sent.id,
+                    EditMessage::new()
                         .embed(expired_embed)
                         .components(vec![CreateActionRow::SelectMenu(disabled_select)]),
                 )

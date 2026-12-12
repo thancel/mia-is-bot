@@ -20,7 +20,7 @@ use crate::utils::embed_utils::{fixed_embed, random_color, reply_cmd_embed, trun
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-fn generate_giveaway_id(existing: &HashMap<String, Giveaway>) -> String {
+pub fn generate_giveaway_id(existing: &HashMap<String, Giveaway>) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     let mut rng = rand::thread_rng();
     loop {
@@ -82,7 +82,7 @@ pub fn format_duration(mut ms: i64) -> String {
     }
 }
 
-fn replace_nl(input: &str) -> String {
+pub fn replace_nl(input: &str) -> String {
     let re = Regex::new(r"(?i)\{nl\}").expect("valid regex");
     re.replace_all(input, "\n").into_owned()
 }
