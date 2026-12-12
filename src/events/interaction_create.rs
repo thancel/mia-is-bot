@@ -542,6 +542,12 @@ async fn handle_button(
     let state = get_state(ctx).await;
     let guild_id_str = guild_id.to_string();
 
+    // ── Economy Blackjack Buttons ────────────────────────────────────────────
+    if custom_id.starts_with("bj_") {
+        return crate::commands::economy::minigames::handle_blackjack_button(ctx, comp, guild_id)
+            .await;
+    }
+
     // ── Giveaway Entry Button ────────────────────────────────────────────────
     if let Some(giveaway_id) = custom_id.strip_prefix("gw_enter_") {
         comp.defer(&ctx.http).await?;

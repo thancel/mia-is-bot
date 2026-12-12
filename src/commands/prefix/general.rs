@@ -140,6 +140,8 @@ pub async fn cmd_help(ctx: &Context, msg: &Message, p: &str) -> anyhow::Result<(
                     format!("`{p}wd <nominal>` (`tarik`) — Tarik dari Bank (0% pajak)"),
                     format!("`{p}pay <@user> <nominal>` (`tf`) • `{p}rob <@user>` (`rampok`) — Sosial"),
                     format!("`{p}lb` (`sultan`) • `{p}pajak` (`kas`) — Top 10 Sultan & Kas Bank Negara"),
+                    format!("`{p}cf <heads|tails> <bet>` • `{p}slots <bet>` • `{p}bj <bet>` — Minigame Rupiah"),
+                    format!("`{p}eco give/take/set/reset/unjail/kas` — [Admin] Kontrol ekonomi server"),
                 ]
                 .join("\n"),
                 false,

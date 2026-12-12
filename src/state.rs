@@ -9,7 +9,21 @@ use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
 
 use crate::db::Database;
+use crate::utils::economy::Card;
 use crate::utils::welcome_image::WelcomeFonts;
+
+/// Active interactive Blackjack table state stored in memory.
+#[derive(Debug, Clone)]
+pub struct BlackjackGame {
+    pub guild_id: GuildId,
+    pub user_id: UserId,
+    pub user_name: String,
+    pub bet: i64,
+    pub deck: Vec<Card>,
+    pub player_hand: Vec<Card>,
+    pub dealer_hand: Vec<Card>,
+    pub created_at: Instant,
+}
 
 /// Shared application state stored in Serenity's `Context::data` TypeMap.
 pub struct BotState {
@@ -27,6 +41,10 @@ pub struct BotState {
     pub status_rotator_started: AtomicBool,
     /// Cooldown tracker for passive chat Rupiah income: (guild_id, user_id) -> last reward instant
     pub chat_income_cooldowns: Arc<Mutex<HashMap<(GuildId, UserId), Instant>>>,
+    /// Anti-spam cooldown for economy minigames: (guild_id, user_id) -> last game start instant
+    pub minigame_cooldowns: Arc<Mutex<HashMap<(GuildId, UserId), Instant>>>,
+    /// Active interactive Blackjack tables: game_id -> BlackjackGame
+    pub blackjack_games: Arc<Mutex<HashMap<String, BlackjackGame>>>,
 }
 
 pub struct BotStateKey;

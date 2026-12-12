@@ -11,7 +11,7 @@ use serenity::all::{
     PartialChannel, PartialMember, Permissions, ResolvedOption, ResolvedValue, Role, User,
 };
 
-/// Returns all 33 slash command definitions for deployment via `deploy-commands`.
+/// Returns all 37 slash command definitions for deployment via `deploy-commands`.
 pub fn all_commands() -> Vec<CreateCommand> {
     vec![
         // Anime & Manga
@@ -29,6 +29,11 @@ pub fn all_commands() -> Vec<CreateCommand> {
         economy::register_rob(),
         economy::register_leaderboard(),
         economy::register_pajak(),
+        // Economy Minigames & Admin Control
+        economy::minigames::register_coinflip(),
+        economy::minigames::register_slots(),
+        economy::minigames::register_blackjack(),
+        economy::admin::register(),
         // Info & Greetings
         info::welcome::register(),
         info::goodbye::register(),
@@ -72,6 +77,10 @@ pub async fn dispatch_command(ctx: &Context, interaction: &CommandInteraction) -
         "rob" => economy::run_rob(ctx, interaction).await,
         "leaderboard" => economy::run_leaderboard(ctx, interaction).await,
         "pajak" => economy::run_pajak(ctx, interaction).await,
+        "coinflip" => economy::minigames::run_coinflip(ctx, interaction).await,
+        "slots" => economy::minigames::run_slots(ctx, interaction).await,
+        "blackjack" => economy::minigames::run_blackjack(ctx, interaction).await,
+        "eco" => economy::admin::run(ctx, interaction).await,
         "welcome" => info::welcome::run(ctx, interaction).await,
         "goodbye" => info::goodbye::run(ctx, interaction).await,
         "help" => info::help::run(ctx, interaction).await,
@@ -135,6 +144,17 @@ pub fn get_int(options: &[ResolvedOption<'_>], name: &str) -> Option<i64> {
         if opt.name == name {
             if let ResolvedValue::Integer(i) = opt.value {
                 return Some(i);
+            }
+        }
+        None
+    })
+}
+
+pub fn get_bool(options: &[ResolvedOption<'_>], name: &str) -> Option<bool> {
+    options.iter().find_map(|opt| {
+        if opt.name == name {
+            if let ResolvedValue::Boolean(b) = opt.value {
+                return Some(b);
             }
         }
         None

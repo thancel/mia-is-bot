@@ -68,6 +68,8 @@ async fn run() -> anyhow::Result<()> {
         fonts,
         status_rotator_started: AtomicBool::new(false),
         chat_income_cooldowns: Arc::new(Mutex::new(HashMap::new())),
+        minigame_cooldowns: Arc::new(Mutex::new(HashMap::new())),
+        blackjack_games: Arc::new(Mutex::new(HashMap::new())),
     });
 
     // 3. Configure gateway intents and build Serenity client

@@ -49,6 +49,10 @@ pub async fn dispatch(
             economy::cmd_leaderboard(ctx, msg, guild_id).await
         }
         "pajak" | "banknegara" | "kas" => economy::cmd_pajak(ctx, msg, guild_id).await,
+        "coinflip" | "cf" => economy::cmd_coinflip(ctx, msg, guild_id, prefix, args).await,
+        "slots" | "slot" => economy::cmd_slots(ctx, msg, guild_id, prefix, args).await,
+        "blackjack" | "bj" => economy::cmd_blackjack(ctx, msg, guild_id, prefix, args).await,
+        "eco" => economy::cmd_eco(ctx, msg, guild_id, prefix, args).await,
         // Moderation
         "ban" => moderation::cmd_ban(ctx, msg, guild_id, prefix, args).await,
         "unban" => moderation::cmd_unban(ctx, msg, guild_id, prefix, args).await,

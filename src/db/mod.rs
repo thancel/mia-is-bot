@@ -70,6 +70,9 @@ pub struct EconomyAccount {
     pub last_interest_at: Option<i64>,
     /// Lifetime Rupiah earned from bank interest
     pub total_interest_earned: i64,
+    /// Lifetime minigame win/loss counters
+    pub minigame_wins: u64,
+    pub minigame_losses: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

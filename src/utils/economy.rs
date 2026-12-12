@@ -54,6 +54,13 @@ pub const CHAT_COOLDOWN_SECS: u64 = 60;
 pub const CHAT_MIN_REWARD: i64 = 500;
 pub const CHAT_MAX_REWARD: i64 = 1_500;
 
+pub const MINIGAME_COOLDOWN_SECS: u64 = 5;
+pub const MINIGAME_MIN_BET: i64 = 1_000;
+pub const COINFLIP_MAX_BET: i64 = 100_000;
+pub const SLOTS_MAX_BET: i64 = 100_000;
+pub const BLACKJACK_MAX_BET: i64 = 250_000;
+pub const BLACKJACK_EXPIRE_SECS: u64 = 300;
+
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
 
@@ -160,6 +167,16 @@ pub fn parse_rupiah(raw: &str, max_available: i64) -> Option<i64> {
     let cleaned = s.replace(['.', ',', '_'], "");
     let val: i64 = cleaned.parse().ok()?;
     (val > 0).then_some(val)
+}
+
+/// Like `parse_rupiah`, but also accepts `"0"` (useful for admin `/eco set 0`).
+pub fn parse_rupiah_non_negative(raw: &str, max_available: i64) -> Option<i64> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let stripped = trimmed.strip_prefix("rp").unwrap_or(&trimmed).trim();
+    if stripped == "0" {
+        return Some(0);
+    }
+    parse_rupiah(raw, max_available)
 }
 
 /// Progressive deposit tax rate (%):
@@ -389,4 +406,178 @@ pub fn calculate_rob_fine(robber_total_balance: i64) -> (i64, i64, i64, i64) {
 pub fn roll_chat_income() -> i64 {
     let mut rng = rand::thread_rng();
     rng.gen_range(CHAT_MIN_REWARD..=CHAT_MAX_REWARD)
+}
+
+// ── Minigame Engines (Coinflip, Slots, Blackjack) ────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoinSide {
+    Heads,
+    Tails,
+}
+
+impl CoinSide {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "heads" | "head" | "h" | "kepala" | "garuda" => Some(Self::Heads),
+            "tails" | "tail" | "t" | "ekor" | "angka" => Some(Self::Tails),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Heads => "🦅 Garuda (Heads)",
+            Self::Tails => "🔢 Angka (Tails)",
+        }
+    }
+}
+
+/// Fair 50:50 coin flip.
+pub fn roll_coinflip() -> CoinSide {
+    let mut rng = rand::thread_rng();
+    if rng.gen_bool(0.5) {
+        CoinSide::Heads
+    } else {
+        CoinSide::Tails
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SlotResult {
+    pub reels: [&'static str; 3],
+    /// Total payout multiplier including original stake (`0.0` = lose, `1.5` = 2-match, `2.0..=5.0` = 3-match)
+    pub multiplier: f64,
+    pub label: &'static str,
+}
+
+const SLOT_SYMBOLS: &[(&str, u32, f64, &str)] = &[
+    ("🍒", 32, 2.0, "TRIPLE CHERRY!"),
+    ("🍋", 26, 2.5, "TRIPLE LEMON!"),
+    ("🍇", 20, 3.0, "TRIPLE GRAPE!"),
+    ("🔔", 12, 3.5, "BIG WIN BELL!"),
+    ("7️⃣", 7, 4.5, "MEGA WIN 777!"),
+    ("💎", 3, 5.0, "JACKPOT DIAMOND!"),
+];
+
+fn pick_slot_symbol(rng: &mut impl Rng) -> usize {
+    let roll = rng.gen_range(0..100_u32);
+    let mut acc = 0_u32;
+    for (idx, &(_, weight, _, _)) in SLOT_SYMBOLS.iter().enumerate() {
+        acc += weight;
+        if roll < acc {
+            return idx;
+        }
+    }
+    0
+}
+
+/// Spin a 3-reel weighted slot machine (~90.5% RTP, 2x–5x triple multipliers, 1.5x pair).
+pub fn roll_slots() -> SlotResult {
+    let mut rng = rand::thread_rng();
+    let i0 = pick_slot_symbol(&mut rng);
+    let i1 = pick_slot_symbol(&mut rng);
+    let i2 = pick_slot_symbol(&mut rng);
+
+    let reels = [SLOT_SYMBOLS[i0].0, SLOT_SYMBOLS[i1].0, SLOT_SYMBOLS[i2].0];
+
+    if i0 == i1 && i1 == i2 {
+        SlotResult {
+            reels,
+            multiplier: SLOT_SYMBOLS[i0].2,
+            label: SLOT_SYMBOLS[i0].3,
+        }
+    } else if i0 == i1 || i1 == i2 || i0 == i2 {
+        SlotResult {
+            reels,
+            multiplier: 1.5,
+            label: "2 Simbol Cocok!",
+        }
+    } else {
+        SlotResult {
+            reels,
+            multiplier: 0.0,
+            label: "Zonk! Belum Beruntung",
+        }
+    }
+}
+
+/// A playing card for Blackjack (`rank`: 1=Ace, 2..=10, 11=J, 12=Q, 13=K; `suit`: 0..=3).
+#[derive(Debug, Clone, Copy)]
+pub struct Card {
+    pub rank: u8,
+    pub suit: u8,
+}
+
+impl Card {
+    pub fn display(self) -> String {
+        let r = match self.rank {
+            1 => "A",
+            2 => "2",
+            3 => "3",
+            4 => "4",
+            5 => "5",
+            6 => "6",
+            7 => "7",
+            8 => "8",
+            9 => "9",
+            10 => "10",
+            11 => "J",
+            12 => "Q",
+            _ => "K",
+        };
+        let s = match self.suit {
+            0 => "♠",
+            1 => "♥",
+            2 => "♦",
+            _ => "♣",
+        };
+        format!("`{r}{s}`")
+    }
+
+    pub fn base_value(self) -> u8 {
+        match self.rank {
+            1 => 11,
+            2..=10 => self.rank,
+            _ => 10,
+        }
+    }
+}
+
+/// Build and shuffle a standard 52-card Blackjack deck.
+pub fn new_shuffled_deck() -> Vec<Card> {
+    let mut deck = Vec::with_capacity(52);
+    for suit in 0..4_u8 {
+        for rank in 1..=13_u8 {
+            deck.push(Card { rank, suit });
+        }
+    }
+    let mut rng = rand::thread_rng();
+    deck.shuffle(&mut rng);
+    deck
+}
+
+/// Evaluate optimal Blackjack hand value (counting Aces as 11 or 1 as needed).
+pub fn hand_value(hand: &[Card]) -> u8 {
+    let mut total = 0_u8;
+    let mut aces = 0_u8;
+    for &c in hand {
+        total = total.saturating_add(c.base_value());
+        if c.rank == 1 {
+            aces += 1;
+        }
+    }
+    while total > 21 && aces > 0 {
+        total -= 10;
+        aces -= 1;
+    }
+    total
+}
+
+/// Format a hand of cards as space-separated inline code badges (e.g. `` `A♠` `K♥` ``).
+pub fn format_hand(hand: &[Card]) -> String {
+    hand.iter()
+        .map(|c| c.display())
+        .collect::<Vec<_>>()
+        .join(" ")
 }

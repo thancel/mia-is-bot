@@ -8,6 +8,9 @@
 //! All core business logic (`exec_*`) returns a `CreateEmbed` and is shared directly
 //! between Slash Commands and Prefix Commands (`src/commands/prefix/economy.rs`).
 
+pub mod admin;
+pub mod minigames;
+
 use chrono::Utc;
 use serenity::all::{
     CommandInteraction, CommandOptionType, Context, CreateCommand, CreateCommandOption,
@@ -127,7 +130,7 @@ pub fn register_pajak() -> CreateCommand {
 
 // ── Slash Command Runners ────────────────────────────────────────────────────
 
-async fn guild_only_guard(
+pub(crate) async fn guild_only_guard(
     ctx: &Context,
     interaction: &CommandInteraction,
 ) -> anyhow::Result<Option<GuildId>> {
@@ -281,7 +284,7 @@ pub async fn run_pajak(ctx: &Context, interaction: &CommandInteraction) -> anyho
 // ── Shared Economy Core Logic (Used by Both Slash & Prefix Commands) ─────────
 
 /// Returns a jail-block embed if `user_id` is currently serving a 30-minute jail sentence.
-fn check_jail(cfg: &GuildConfig, user_id: &str, now_ms: i64) -> Option<CreateEmbed> {
+pub(crate) fn check_jail(cfg: &GuildConfig, user_id: &str, now_ms: i64) -> Option<CreateEmbed> {
     let acc = cfg.economy_accounts.get(user_id)?;
     let remaining = jail_remaining_ms(acc, now_ms)?;
     let release_ts = acc.jail_until / 1000;
@@ -411,6 +414,11 @@ pub async fn exec_balance(
             ("📈 Bunga Bank (Per Jam)", interest_field, false),
             ("🏆 Peringkat Server", rank_str, true),
             ("🔥 Daily Streak", format!("**{} hari**", acc.daily_streak), true),
+            (
+                "🎰 Rekor Minigame",
+                format!("**{}W / {}L**", acc.minigame_wins, acc.minigame_losses),
+                true,
+            ),
         ])
         .footer(CreateEmbedFooter::new(
             "Tips: Gunakan !pajak untuk info Kas Negara & skema pajak/bunga",
