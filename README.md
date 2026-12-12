@@ -5,6 +5,7 @@ A feature-rich Discord bot migrated to **Rust** using **[Serenity v0.12](https:/
 **Features:**
 - ✨ **Dynamic Rotating Status** — Auto-rotates randomly across Streaming, Watching, Playing, Listening, and Competing statuses with live server/member stats
 - ⌨️ **Dual Command Support** — Full Slash Commands (`/`) **and** Prefix Commands (`!` by default), customizable per server via `@Mia prefix <new>` (e.g. `@Mia prefix ?`), `@Mia prefix reset`, or `/prefix`
+- 💰 **Rupiah (`Rp`) Economy & State Bank** — Dual Dompet/Bank wallet, flexible amount parser (`25k`, `100rb`, `1.5jt`, `100000`, `all`), `/daily`, `/weekly`, `/work`, `/beg`, passive chat income, `/deposit` (min Rp 25.000, progressive 5%–10% tax into Kas Bank Negara `/pajak`, hourly compounding bank return `6%/day` + `1.5%/day` streak up to `9.5%/day`), `/withdraw`, `/pay`, `/rob`, and `/leaderboard`
 - 🛡️ **Moderation** — Ban (permanent & temporary), Kick, Mute, Unmute, Warn, Purge, Unban, Log Config
 - 🎙️ **Temp Voice** — Auto-create & delete private voice rooms with an interactive 13-button control panel (visual button guide image, saved per-user room presets, DM invites, and bitrate selector)
 - 🎫 **Tickets** — Multi-category support ticket dropdown (Support, Report, Partnership, Other), staff Claim/Accept/Reject workflow, duplicate-ticket guard, and styled Discord-Dark HTML transcripts

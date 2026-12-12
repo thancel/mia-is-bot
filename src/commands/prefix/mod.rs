@@ -1,3 +1,4 @@
+pub mod economy;
 pub mod features;
 pub mod general;
 pub mod moderation;
@@ -30,6 +31,24 @@ pub async fn dispatch(
         // Anime & Manga
         "anime" => general::cmd_anime(ctx, msg, prefix, args).await,
         "manga" => general::cmd_manga(ctx, msg, prefix, args).await,
+        // Economy (Rupiah)
+        "balance" | "bal" | "uang" | "dompet" | "saldo" => {
+            economy::cmd_balance(ctx, msg, guild_id, args).await
+        }
+        "daily" => economy::cmd_daily(ctx, msg, guild_id).await,
+        "weekly" => economy::cmd_weekly(ctx, msg, guild_id).await,
+        "work" | "kerja" => economy::cmd_work(ctx, msg, guild_id).await,
+        "beg" | "ngemis" => economy::cmd_beg(ctx, msg, guild_id).await,
+        "deposit" | "dep" | "setor" => economy::cmd_deposit(ctx, msg, guild_id, prefix, args).await,
+        "withdraw" | "wd" | "tarik" => {
+            economy::cmd_withdraw(ctx, msg, guild_id, prefix, args).await
+        }
+        "pay" | "tf" | "transfer" => economy::cmd_pay(ctx, msg, guild_id, prefix, args).await,
+        "rob" | "rampok" | "maling" => economy::cmd_rob(ctx, msg, guild_id, prefix, args).await,
+        "leaderboard" | "lb" | "rich" | "sultan" => {
+            economy::cmd_leaderboard(ctx, msg, guild_id).await
+        }
+        "pajak" | "banknegara" | "kas" => economy::cmd_pajak(ctx, msg, guild_id).await,
         // Moderation
         "ban" => moderation::cmd_ban(ctx, msg, guild_id, prefix, args).await,
         "unban" => moderation::cmd_unban(ctx, msg, guild_id, prefix, args).await,

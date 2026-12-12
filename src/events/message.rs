@@ -1,10 +1,13 @@
-//! Handles incoming guild messages for prefix commands (`!` or custom per-guild prefix)
-//! and `@Bot` mention invocations (including `@Bot prefix <new_prefix>`).
+//! Handles incoming guild messages for prefix commands (`!` or custom per-guild prefix),
+//! `@Bot` mention invocations (including `@Bot prefix <new_prefix>`), and passive chat Rupiah rewards.
 
-use serenity::all::{Context, CreateEmbed, CreateMessage, Message, Timestamp};
+use std::time::{Duration, Instant};
+
+use serenity::all::{Context, CreateEmbed, CreateMessage, GuildId, Message, Timestamp, UserId};
 
 use crate::commands::prefix;
-use crate::state::get_state;
+use crate::state::{get_state, BotState};
+use crate::utils::economy::{roll_chat_income, CHAT_COOLDOWN_SECS};
 use crate::utils::embed_utils::random_color;
 
 pub async fn handle(ctx: &Context, msg: Message) {
@@ -73,6 +76,8 @@ pub async fn handle(ctx: &Context, msg: Message) {
         }
         rest
     } else {
+        // Non-command regular guild message -> grant passive chat Rupiah income (60s cooldown)
+        maybe_award_chat_income(&state, guild_id, msg.author.id).await;
         return;
     };
 
@@ -88,4 +93,36 @@ pub async fn handle(ctx: &Context, msg: Message) {
     if let Err(err) = prefix::dispatch(ctx, &msg, guild_id, &current_prefix, &cmd_name, args_str).await {
         eprintln!("❌ Error in prefix command `{current_prefix}{cmd_name}`: {err:?}");
     }
+}
+
+/// Award passive chat income (`Rp 500 – Rp 1.500`) once every `CHAT_COOLDOWN_SECS` per user per guild.
+async fn maybe_award_chat_income(state: &BotState, guild_id: GuildId, user_id: UserId) {
+    let now = Instant::now();
+    let cooldown = Duration::from_secs(CHAT_COOLDOWN_SECS);
+    let key = (guild_id, user_id);
+
+    let eligible = {
+        let mut map = state.chat_income_cooldowns.lock().await;
+        match map.get(&key) {
+            Some(&last) if now.duration_since(last) < cooldown => false,
+            _ => {
+                map.insert(key, now);
+                true
+            }
+        }
+    };
+
+    if !eligible {
+        return;
+    }
+
+    let reward = roll_chat_income();
+    let uid = user_id.to_string();
+    let _ = state
+        .db
+        .update_guild_config(&guild_id.to_string(), |c| {
+            let acc = c.economy_accounts.entry(uid.clone()).or_default();
+            acc.cash = acc.cash.saturating_add(reward);
+        })
+        .await;
 }

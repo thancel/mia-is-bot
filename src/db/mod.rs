@@ -40,9 +40,34 @@ pub struct GuildConfig {
     pub giveaways: HashMap<String, Giveaway>,
     /// Per-user saved temp voice preferences: user_id -> VoicePreset
     pub voice_presets: HashMap<String, VoicePreset>,
+    /// Per-user Rupiah economy accounts: user_id -> EconomyAccount
+    pub economy_accounts: HashMap<String, EconomyAccount>,
+    /// Kas Bank Negara (accumulated deposit/transfer taxes & rob fines)
+    pub state_bank: i64,
+    pub state_bank_total_collected: i64,
+    pub state_bank_tx_count: u64,
     /// Preserves any unknown extra properties from existing JSON/Supabase records.
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EconomyAccount {
+    pub cash: i64,
+    pub bank: i64,
+    pub daily_streak: u32,
+    pub last_daily: i64,
+    pub last_weekly: i64,
+    pub last_work: i64,
+    pub last_beg: i64,
+    pub last_rob: i64,
+    /// Timestamp (ms) when the current unbroken bank deposit streak began
+    pub bank_streak_since: Option<i64>,
+    /// Timestamp (ms) of the last hourly bank interest accrual
+    pub last_interest_at: Option<i64>,
+    /// Lifetime Rupiah earned from bank interest
+    pub total_interest_earned: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

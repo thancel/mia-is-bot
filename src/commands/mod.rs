@@ -1,4 +1,5 @@
 pub mod anime;
+pub mod economy;
 pub mod info;
 pub mod moderation;
 pub mod prefix;
@@ -10,12 +11,24 @@ use serenity::all::{
     PartialChannel, PartialMember, Permissions, ResolvedOption, ResolvedValue, Role, User,
 };
 
-/// Returns all 22 slash command definitions for deployment via `deploy-commands`.
+/// Returns all 33 slash command definitions for deployment via `deploy-commands`.
 pub fn all_commands() -> Vec<CreateCommand> {
     vec![
         // Anime & Manga
         anime::anime::register(),
         anime::manga::register(),
+        // Economy (Rupiah)
+        economy::register_balance(),
+        economy::register_daily(),
+        economy::register_weekly(),
+        economy::register_work(),
+        economy::register_beg(),
+        economy::register_deposit(),
+        economy::register_withdraw(),
+        economy::register_pay(),
+        economy::register_rob(),
+        economy::register_leaderboard(),
+        economy::register_pajak(),
         // Info & Greetings
         info::welcome::register(),
         info::goodbye::register(),
@@ -48,6 +61,17 @@ pub async fn dispatch_command(ctx: &Context, interaction: &CommandInteraction) -
     match interaction.data.name.as_str() {
         "anime" => anime::anime::run(ctx, interaction).await,
         "manga" => anime::manga::run(ctx, interaction).await,
+        "balance" => economy::run_balance(ctx, interaction).await,
+        "daily" => economy::run_daily(ctx, interaction).await,
+        "weekly" => economy::run_weekly(ctx, interaction).await,
+        "work" => economy::run_work(ctx, interaction).await,
+        "beg" => economy::run_beg(ctx, interaction).await,
+        "deposit" => economy::run_deposit(ctx, interaction).await,
+        "withdraw" => economy::run_withdraw(ctx, interaction).await,
+        "pay" => economy::run_pay(ctx, interaction).await,
+        "rob" => economy::run_rob(ctx, interaction).await,
+        "leaderboard" => economy::run_leaderboard(ctx, interaction).await,
+        "pajak" => economy::run_pajak(ctx, interaction).await,
         "welcome" => info::welcome::run(ctx, interaction).await,
         "goodbye" => info::goodbye::run(ctx, interaction).await,
         "help" => info::help::run(ctx, interaction).await,

@@ -132,6 +132,19 @@ pub async fn cmd_help(ctx: &Context, msg: &Message, p: &str) -> anyhow::Result<(
                 false,
             ),
             (
+                "💰 Ekonomi (Rupiah)",
+                [
+                    format!("`{p}bal [@user]` (alias `uang`, `dompet`) — Cek Dompet, Bank & bunga per jam"),
+                    format!("`{p}daily` • `{p}weekly` • `{p}work` (`kerja`) • `{p}beg` (`ngemis`) — Pemasukan Rupiah"),
+                    format!("`{p}dep <nominal>` (`setor`) — Deposit Bank (min 25k, format `100k`/`100rb`/`1.5jt`/`all`)"),
+                    format!("`{p}wd <nominal>` (`tarik`) — Tarik dari Bank (0% pajak)"),
+                    format!("`{p}pay <@user> <nominal>` (`tf`) • `{p}rob <@user>` (`rampok`) — Sosial"),
+                    format!("`{p}lb` (`sultan`) • `{p}pajak` (`kas`) — Top 10 Sultan & Kas Bank Negara"),
+                ]
+                .join("\n"),
+                false,
+            ),
+            (
                 "🎙️ Temp Voice",
                 [
                     format!("`{p}voice setup <category_id>` / `/voice setup` — [Admin] Setup temp voice"),

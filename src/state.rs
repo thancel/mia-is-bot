@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Instant;
 
-use serenity::all::{ChannelId, Context, UserId};
+use serenity::all::{ChannelId, Context, GuildId, UserId};
 use serenity::prelude::TypeMapKey;
 use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
@@ -24,6 +25,8 @@ pub struct BotState {
     pub fonts: Arc<WelcomeFonts>,
     /// Guards against spawning duplicate status rotation loops on gateway reconnect
     pub status_rotator_started: AtomicBool,
+    /// Cooldown tracker for passive chat Rupiah income: (guild_id, user_id) -> last reward instant
+    pub chat_income_cooldowns: Arc<Mutex<HashMap<(GuildId, UserId), Instant>>>,
 }
 
 pub struct BotStateKey;
